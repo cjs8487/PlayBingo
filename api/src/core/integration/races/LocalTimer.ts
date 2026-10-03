@@ -69,6 +69,10 @@ export default class LocalTimer implements RaceHandler {
 
     startTimer(): void {
         const now = new Date();
+        const previous = this.startedAt;
+        if (previous || now.toISOString() === previous) {
+            return;
+        }
         this.startedAt = now.toISOString();
         this.room.revealCardForAllPlayers();
         this.room.emit('race:startChanged', this.startedAt);
