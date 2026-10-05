@@ -165,6 +165,11 @@ function eventMessage(
                 { contents: event.team.name, color: event.team.color },
                 ' has completed a line!',
             ];
+        case 'team:lineCompleted':
+            return [
+                { contents: event.teamDisplayName, color: event.team.color },
+                ' has completed a line!',
+            ];
         case 'team:finished':
             return [
                 { contents: event.teamDisplayName, color: event.team.color },

@@ -101,6 +101,10 @@ export function subscribe(room: Room): void {
         }
     };
 
+    const onLineCompleted: RoomEvents['team:lineCompleted'] = () => {
+        // no-op
+    };
+
     const onTeamFinished: RoomEvents['team:finished'] = (team) => {
         enqueue(room, async () => {
             await createUpdateTeam(room.id, team);
@@ -299,6 +303,7 @@ export function subscribe(room: Room): void {
     room.on('team:disbanded', onTeamDisbanded);
     room.on('team:renamed', onTeamRenamed);
     room.on('team:colorChanged', onColorChanged);
+    room.on('team:lineCompleted', onLineCompleted);
     room.on('team:finished', onTeamFinished);
     room.on('team:unfinished', onTeamUnfinished);
     room.on('player:teamChanged', onPlayerTeamChanged);
@@ -326,6 +331,7 @@ export function subscribe(room: Room): void {
         room.off('team:disbanded', onTeamDisbanded);
         room.off('team:renamed', onTeamRenamed);
         room.off('team:colorChanged', onColorChanged);
+        room.off('team:lineCompleted', onLineCompleted);
         room.off('team:finished', onTeamFinished);
         room.off('team:unfinished', onTeamUnfinished);
         room.off('player:teamChanged', onPlayerTeamChanged);
