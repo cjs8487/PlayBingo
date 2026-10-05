@@ -8,7 +8,7 @@ import {
     SetTeamsEnabledAction,
     UnmarkAction,
 } from '@playbingo/types';
-import { BingoMode } from '@prisma/client';
+import { BingoMode, RoomAction } from '@prisma/client';
 import { mock } from 'jest-mock-extended';
 import { RoomTokenPayload } from '../../auth/RoomAuth';
 import Connection from '../../core/connection/Connection';
@@ -21,6 +21,7 @@ import {
     createUpdateTeam,
     updateTeamsEnabled,
 } from '../../database/Rooms';
+import { restoreRoomHistory } from '../../routes/rooms/Rooms';
 
 jest.mock('../../database/Rooms', () => ({
     addChangeColorAction: jest.fn().mockResolvedValue(undefined),
@@ -299,6 +300,53 @@ describe('Room team workflows', () => {
             expect.any(Date),
         );
         expect(room.board[1][1].completedTeams).toContain(team.id);
+    });
+
+    it('restores only marks from the current card for the teams that made them', () => {
+        const room = createRoom(true);
+        joinRoom(room, joinAction('Alice'), auth('alice'), socket());
+        joinRoom(room, joinAction('Bob'), auth('bob'), socket());
+        const aliceTeam = room.getTeamForPlayer('alice')!;
+        const bobTeam = room.getTeamForPlayer('bob')!;
+
+        restoreRoomHistory(room, [
+            mock<RoomAction>({
+                action: 'MARK',
+                timestamp: new Date(),
+                payload: {
+                    player: 'alice',
+                    team: aliceTeam.id,
+                    row: 0,
+                    col: 0,
+                },
+            }),
+            mock<RoomAction>({
+                action: 'NEWCARD',
+                timestamp: new Date(),
+                payload: {},
+            }),
+            mock<RoomAction>({
+                action: 'MARK',
+                timestamp: new Date(),
+                payload: { player: 'alice', team: bobTeam.id, row: 1, col: 1 },
+            }),
+            mock<RoomAction>({
+                action: 'MARK',
+                timestamp: new Date(),
+                payload: { player: 'bob', team: bobTeam.id, row: 2, col: 2 },
+            }),
+            mock<RoomAction>({
+                action: 'UNMARK',
+                timestamp: new Date(),
+                payload: { player: 'bob', team: bobTeam.id, row: 2, col: 2 },
+            }),
+        ]);
+
+        expect(room.board[0][0].completedTeams).toEqual([]);
+        expect(room.board[1][1].completedTeams).toEqual([bobTeam.id]);
+        expect(room.board[2][2].completedTeams).toEqual([]);
+        expect(aliceTeam.goalCount).toBe(0);
+        expect(bobTeam.goalCount).toBe(1);
     });
 
     it('creates a team when a spectator starts playing', () => {

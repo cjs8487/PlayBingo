@@ -72,6 +72,7 @@ describe('DatabaseEventListeners', () => {
             boardGoalIds,
             5,
             5,
+            expect.any(Date),
         );
     });
 
