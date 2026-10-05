@@ -728,11 +728,7 @@ export default class Room extends EventEmitter {
     }
 
     //#region Handlers
-    handleJoin(
-        action: JoinAction,
-        auth: RoomTokenPayload,
-        socket: Connection,
-    ): ServerMessage {
+    handleJoin(action: JoinAction, auth: RoomTokenPayload) {
         let player = this.getPlayerById(auth.playerId);
         let newPlayer = false;
         if (!player && action.payload) {
@@ -752,34 +748,14 @@ export default class Room extends EventEmitter {
             newPlayer = true;
         }
 
-        if (!player) {
-            return { action: 'unauthorized' };
-        }
+        return player ? { player, newPlayer } : undefined;
+    }
 
-        player.addConnection(auth.uuid, socket);
+    playerConnected(player: Player, newPlayer: boolean) {
         if (newPlayer) {
             this.emit('players:join', player, this.getTeamForPlayer(player.id));
             this.markActive();
         }
-
-        return {
-            action: 'connected',
-            board: {
-                width: this.boardWidth,
-                height: this.boardHeight,
-                ...(player.boardHidden
-                    ? { hidden: true }
-                    : {
-                          hidden: false,
-                          board: this.exploration
-                              ? player.getBoardView()
-                              : this.board,
-                      }),
-            },
-            connectedPlayer: player.toClientData(),
-            roomData: this.roomData,
-            players: this.getPlayerData(),
-        };
     }
 
     handleJoinTeam(
