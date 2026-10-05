@@ -108,6 +108,7 @@ interface RoomEventArguments {
         newColor: string,
         oldColor: string,
     ];
+    'team:lineCompleted': [team: Team];
     'team:finished': [team: Team];
     'team:unfinished': [team: Team];
     'player:teamChanged': [player: Player, newTeam?: Team, oldTeam?: Team];
@@ -231,6 +232,20 @@ export default class Room extends EventEmitter {
         this.password = password;
         this.slug = slug;
         this.chatHistory = [];
+        this.on('board:cellUpdate', (_cell, _row, _col) => {
+            this.checkWinConditions();
+        });
+        const onGoalChanged: RoomEvents['board:goalMarked'] = (
+            _cell,
+            _row,
+            _col,
+            _player,
+            _team,
+        ) => {
+            this.checkWinConditions();
+        };
+        this.on('board:goalMarked', onGoalChanged);
+        this.on('board:goalUnmarked', onGoalChanged);
         this.id = id;
         this.bingoMode = bingoMode;
         this.lineCount = lineCount;
@@ -662,6 +677,7 @@ export default class Room extends EventEmitter {
 
         // reset board aware state
         this.teams.forEach((team) => team.reset());
+        this.completed = false;
         this.raceHandler.resetTimer();
 
         this.getAllPlayers().forEach((player) => {
@@ -904,7 +920,6 @@ export default class Room extends EventEmitter {
             team,
         );
         this.markActive();
-        this.checkWinConditions();
     }
 
     handleUnmark(
@@ -932,7 +947,6 @@ export default class Room extends EventEmitter {
             team,
         );
         this.markActive();
-        this.checkWinConditions();
     }
 
     handleChangeColor(
@@ -1130,6 +1144,9 @@ export default class Room extends EventEmitter {
                             count + (team.hasCompletedGoals(mask) ? 1 : 0),
                         0,
                     );
+                    if (linesComplete > team.linesComplete) {
+                        this.emit('team:lineCompleted', team);
+                    }
                     if (linesComplete >= this.lineCount && !team.goalComplete) {
                         this.setTeamComplete(team, true);
                         this.emit('team:finished', team);
@@ -1155,13 +1172,9 @@ export default class Room extends EventEmitter {
                 }
             }
         });
-        let allComplete = true;
-        this.teams.forEach((team) => {
-            if (!team.goalComplete) {
-                allComplete = false;
-            }
-        });
-        this.completed = allComplete;
+        this.completed =
+            this.teams.size > 0 &&
+            this.teams.values().every((team) => team.goalComplete);
         const previousEnd = this.raceHandler.getEndTime();
         if (this.completed && !previousEnd) {
             this.raceHandler.allPlayersFinished();
