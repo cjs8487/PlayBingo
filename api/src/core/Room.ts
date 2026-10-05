@@ -963,11 +963,11 @@ export default class Room extends EventEmitter {
             if (!options.mode) {
                 options.mode = this.lastGenerationMode.mode;
             }
-            this.generateBoard(options as BoardGenerationOptions);
+            return this.generateBoard(options as BoardGenerationOptions);
         } else {
             // TODO: we should probably generate a new seed before generating
             // the board from the previous settings
-            this.generateBoard(this.lastGenerationMode);
+            return this.generateBoard(this.lastGenerationMode);
         }
     }
 
