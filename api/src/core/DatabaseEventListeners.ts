@@ -248,11 +248,21 @@ export function subscribe(room: Room): void {
         );
     };
 
-    const onBoardRegenerated: RoomEvents['board:regenerated'] = (board) => {
+    const onBoardRegenerated: RoomEvents['board:regenerated'] = (
+        board,
+        _options,
+        timestamp,
+    ) => {
         const goalIds = board.flat().map((cell) => cell.goal.id);
         const { boardWidth, boardHeight } = room;
         enqueue(room, async () => {
-            await setRoomBoard(room.id, goalIds, boardWidth, boardHeight);
+            await setRoomBoard(
+                room.id,
+                goalIds,
+                boardWidth,
+                boardHeight,
+                timestamp,
+            );
         });
     };
 
