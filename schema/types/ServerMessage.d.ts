@@ -39,7 +39,6 @@ export type ServerMessage = (
   | {
       action: "connected";
       board: Board;
-      chatHistory: ChatMessage[];
       roomData?: RoomData;
       chatEnabled?: boolean;
       [k: string]: unknown;
@@ -76,86 +75,8 @@ export type ServerMessage = (
       [k: string]: unknown;
     }
   | {
-      action: "timer:started";
-      [k: string]: unknown;
-    }
-  | {
-      action: "players:join";
-      player: Player;
-      [k: string]: unknown;
-    }
-  | {
-      action: "players:leave";
-      player: Player;
-      [k: string]: unknown;
-    }
-  | {
-      action: "player:finished";
-      player: Player;
-      [k: string]: unknown;
-    }
-  | {
-      action: "player:unfinished";
-      player: Player;
-      [k: string]: unknown;
-    }
-  | {
-      action: "board:revealed";
-      player: Player;
-      [k: string]: unknown;
-    }
-  | {
-      action: "player:colorChanged";
-      player: Player;
-      newColor: string;
-      [k: string]: unknown;
-    }
-  | {
-      action: "board:goalMarked";
-      cell: Cell;
-      row: number;
-      col: number;
-      player: Player;
-      [k: string]: unknown;
-    }
-  | {
-      action: "board:goalUnmarked";
-      cell: Cell;
-      row: number;
-      col: number;
-      player: Player;
-      [k: string]: unknown;
-    }
-  | {
-      action: "board:regenerated";
-      board: RevealedCell[][];
-      options:
-        | {
-            mode: "Random";
-            seed?: number;
-          }
-        | {
-            mode: "SRLv5";
-            seed?: number;
-          }
-        | {
-            mode: "Difficulty";
-            seed?: number;
-            difficulty: string;
-          };
-      [k: string]: unknown;
-    }
-  | {
       action: "system:message";
       message: ChatMessage;
-      [k: string]: unknown;
-    }
-  | {
-      action: "timer:reset";
-      [k: string]: unknown;
-    }
-  | {
-      action: "timer:stopped";
       [k: string]: unknown;
     }
 ) & {
