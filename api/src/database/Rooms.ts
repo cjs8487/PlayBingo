@@ -67,7 +67,11 @@ export const addJoinAction = (
     addRoomAction(
         room,
         RoomActionType.JOIN,
-        { player, nickname, team: team ?? null },
+        {
+            player,
+            nickname,
+            team: team ?? null,
+        },
         timestamp,
     );
 
@@ -81,7 +85,11 @@ export const addLeaveAction = (
     addRoomAction(
         room,
         RoomActionType.LEAVE,
-        { player, nickname, team: team ?? null },
+        {
+            player,
+            nickname,
+            team: team ?? null,
+        },
         timestamp,
     );
 
@@ -96,7 +104,12 @@ export const addMarkAction = (
     addRoomAction(
         room,
         RoomActionType.MARK,
-        { player, team, row, col },
+        {
+            player,
+            team,
+            row,
+            col,
+        },
         timestamp,
     );
 
@@ -111,7 +124,12 @@ export const addUnmarkAction = (
     addRoomAction(
         room,
         RoomActionType.UNMARK,
-        { player, team, row, col },
+        {
+            player,
+            team,
+            row,
+            col,
+        },
         timestamp,
     );
 
@@ -125,7 +143,11 @@ export const addChatAction = (
     addRoomAction(
         room,
         RoomActionType.CHAT,
-        { player, nickname, message },
+        {
+            player,
+            nickname,
+            message,
+        },
         timestamp,
     );
 
@@ -189,13 +211,7 @@ export const disconnectRoomFromRacetime = (slug: string) => {
     });
 };
 
-export const createUpdatePlayer = async (
-    room: string,
-    player: Pick<
-        Player,
-        'id' | 'nickname' | 'teamId' | 'userId' | 'monitor' | 'finishedAt'
-    >,
-) => {
+export const createUpdatePlayer = async (room: string, player: Player) => {
     return prisma.player.upsert({
         where: { key_roomId: { key: player.id, roomId: room } },
         create: {
@@ -227,10 +243,7 @@ export const createUpdatePlayer = async (
     });
 };
 
-export const createUpdateTeam = async (
-    room: string,
-    team: Pick<Team, 'id' | 'name' | 'color'>,
-) => {
+export const createUpdateTeam = async (room: string, team: Team) => {
     return prisma.team.upsert({
         where: { id_roomId: { id: team.id, roomId: room } },
         create: {

@@ -116,8 +116,7 @@
         {
             "required": [
                 "action",
-                "board",
-                "chatHistory"
+                "board"
             ],
             "properties": {
                 "action": {
@@ -125,12 +124,6 @@
                 },
                 "board": {
                     "$ref": "./Board.json"
-                },
-                "chatHistory": {
-                    "type": "array",
-                    "items": {
-                        "$ref": "./ChatMessage.json"
-                    }
                 },
                 "roomData": {
                     "$ref": "./RoomData.json"
@@ -237,230 +230,6 @@
         },
         {
             "required": [
-                "action"
-            ],
-            "properties": {
-                "action": {
-                    "const": "timer:started"
-                }
-            }
-        },
-        {
-            "required": [
-                "action",
-                "player"
-            ],
-            "properties": {
-                "action": {
-                    "const": "players:join"
-                },
-                "player": {
-                    "$ref": "./Player.json"
-                }
-            }
-        },
-        {
-            "required": [
-                "action",
-                "player"
-            ],
-            "properties": {
-                "action": {
-                    "const": "players:leave"
-                },
-                "player": {
-                    "$ref": "./Player.json"
-                }
-            }
-        },
-        {
-            "required": [
-                "action",
-                "player"
-            ],
-            "properties": {
-                "action": {
-                    "const": "player:finished"
-                },
-                "player": {
-                    "$ref": "./Player.json"
-                }
-            }
-        },
-        {
-            "required": [
-                "action",
-                "player"
-            ],
-            "properties": {
-                "action": {
-                    "const": "player:unfinished"
-                },
-                "player": {
-                    "$ref": "./Player.json"
-                }
-            }
-        },
-        {
-            "required": [
-                "action",
-                "player"
-            ],
-            "properties": {
-                "action": {
-                    "const": "board:revealed"
-                },
-                "player": {
-                    "$ref": "./Player.json"
-                }
-            }
-        },
-        {
-            "required": [
-                "action",
-                "player",
-                "newColor"
-            ],
-            "properties": {
-                "action": {
-                    "const": "player:colorChanged"
-                },
-                "player": {
-                    "$ref": "./Player.json"
-                },
-                "newColor": {
-                    "type": "string"
-                }
-            }
-        },
-        {
-            "required": [
-                "action",
-                "cell",
-                "row",
-                "col",
-                "player"
-            ],
-            "properties": {
-                "action": {
-                    "const": "board:goalMarked"
-                },
-                "cell": {
-                    "$ref": "./Cell.json"
-                },
-                "row": {
-                    "type": "number"
-                },
-                "col": {
-                    "type": "number"
-                },
-                "player": {
-                    "$ref": "./Player.json"
-                }
-            }
-        },
-        {
-            "required": [
-                "action",
-                "cell",
-                "row",
-                "col",
-                "player"
-            ],
-            "properties": {
-                "action": {
-                    "const": "board:goalUnmarked"
-                },
-                "cell": {
-                    "$ref": "./Cell.json"
-                },
-                "row": {
-                    "type": "number"
-                },
-                "col": {
-                    "type": "number"
-                },
-                "player": {
-                    "$ref": "./Player.json"
-                }
-            }
-        },
-        {
-            "required": [
-                "action",
-                "board",
-                "options"
-            ],
-            "properties": {
-                "action": {
-                    "const": "board:regenerated"
-                },
-                "board": {
-                    "type": "array",
-                    "items": {
-                        "type": "array",
-                        "items": {
-                            "$ref": "./Cell.json#/$defs/RevealedCell"
-                        }
-                    }
-                },
-                "options": {
-                    "oneOf": [
-                        {
-                            "type": "object",
-                            "additionalProperties": false,
-                            "required": [
-                                "mode"
-                            ],
-                            "properties": {
-                                "mode": {
-                                    "const": "Random"
-                                },
-                                "seed": {
-                                    "type": "number"
-                                }
-                            }
-                        },
-                        {
-                            "type": "object",
-                            "additionalProperties": false,
-                            "required": [
-                                "mode"
-                            ],
-                            "properties": {
-                                "mode": {
-                                    "const": "SRLv5"
-                                },
-                                "seed": {
-                                    "type": "number"
-                                }
-                            }
-                        },
-                        {
-                            "type": "object",
-                            "additionalProperties": false,
-                            "required": [
-                                "mode",
-                                "difficulty"
-                            ],
-                            "properties": {
-                                "mode": {
-                                    "const": "Difficulty"
-                                },
-                                "seed": {
-                                    "type": "number"
-                                },
-                                "difficulty": {
-                                    "type": "string"
-                                }
-                            }
-                        }
-                    ]
-                }
-            }
-        },
-        {
-            "required": [
                 "action",
                 "message"
             ],
@@ -470,26 +239,6 @@
                 },
                 "message": {
                     "$ref": "./ChatMessage.json"
-                }
-            }
-        },
-        {
-            "required": [
-                "action"
-            ],
-            "properties": {
-                "action": {
-                    "const": "timer:reset"
-                }
-            }
-        },
-        {
-            "required": [
-                "action"
-            ],
-            "properties": {
-                "action": {
-                    "const": "timer:stopped"
                 }
             }
         }

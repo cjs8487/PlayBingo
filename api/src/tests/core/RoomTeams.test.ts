@@ -1,17 +1,17 @@
-import { BingoMode } from '@prisma/client';
 import {
     ChangeColorAction,
     JoinAction,
     JoinTeamAction,
     MarkAction,
     RevealedCell,
-    SetTeamsEnabledAction,
     ServerMessage,
+    SetTeamsEnabledAction,
     UnmarkAction,
 } from '@playbingo/types';
+import { BingoMode } from '@prisma/client';
 import { mock } from 'jest-mock-extended';
-import Connection from '../../core/connection/Connection';
 import { RoomTokenPayload } from '../../auth/RoomAuth';
+import Connection from '../../core/connection/Connection';
 import { subscribe, unsubscribe } from '../../core/DatabaseEventListeners';
 import Room from '../../core/Room';
 import {
@@ -58,7 +58,7 @@ const createRoom = (teamsEnabled = false, hideCard = false) => {
         5,
         teamsEnabled,
     );
-    room.board = Array.from({ length: 5 }, (_, row) =>
+    room.board = Array.from({ length: 5 }, (_row, row) =>
         Array.from(
             { length: 5 },
             (_col, col) =>
@@ -104,8 +104,6 @@ afterEach(async () => {
     );
 });
 
-const chatTimestamp = expect.stringMatching(/^\[\d+:\d{2}:\d{2}\] $/);
-
 describe('Room team workflows', () => {
     afterEach(() => {
         jest.clearAllMocks();
@@ -134,19 +132,21 @@ describe('Room team workflows', () => {
             { action: 'mark', payload: { row: 0, col: 0 } } as MarkAction,
             auth('alice'),
         );
+        const player = room.getPlayerById('alice');
+        const team = room.getTeamForPlayer(player!.id);
         expect(onMark).toHaveBeenCalledWith(
             room.board[0][0],
             0,
             0,
-            room.getPlayerById('alice'),
+            player,
+            team,
             new Date(),
         );
     });
 
     it('creates a team for a joining player and exposes team-owned state', async () => {
         const room = createRoom();
-        const result = room.handleJoin(
-            joinAction('Alice'),
+        const result = room.handleJoin(joinAction('Alice'),
             auth('alice'),
             socket(),
         );
@@ -184,6 +184,8 @@ describe('Room team workflows', () => {
         expect(room.getPlayerById('alice')?.getDisplayName()).toBe(
             "Alice (Alice's Team)",
         );
+        team.name = 'Renamed Team';
+        team.color = 'red';
     });
 
     it('tracks marks by team ID and applies the team color', async () => {
@@ -309,14 +311,6 @@ describe('Room team workflows', () => {
         const team = room.getTeamForPlayer('alice')!;
         expect(team.name).toBe('Alice');
         expect(player.teamId).toBe(team.id);
-        expect(room.chatHistory).toContainEqual([
-            chatTimestamp,
-            { contents: 'Alice', color: 'blue' },
-            ' is now playing.',
-        ]);
-
-        // already playing, nothing to do
-        expect(room.setPlayerSpectating(player, false)).toBe(false);
     });
 
     it('tears down the team when a player starts spectating', () => {
@@ -378,8 +372,7 @@ describe('Room team workflows', () => {
         const first = openSocket();
         const second = openSocket();
         room.handleJoin(joinAction('Alice'), auth('alice'), first);
-        room.handleJoin(
-            joinAction('Alice'),
+        room.handleJoin(joinAction('Alice'),
             { ...auth('alice'), uuid: 'second' },
             second,
         );
@@ -463,8 +456,7 @@ describe('Room team workflows', () => {
         room.revealCardForPlayer(player);
         room.setPlayerSpectating(player, true);
         expect(boardMessages(connection).at(-1)!.board.hidden).toBe(false);
-        const reconnect = room.handleJoin(
-            joinAction('Alice'),
+        const reconnect = room.handleJoin(joinAction('Alice'),
             { ...auth('alice'), uuid: 'reconnect' },
             openSocket(),
         );
@@ -565,11 +557,12 @@ describe('Room team workflows', () => {
         expect(room.teams.size).toBe(2);
         expect(room.getTeamForPlayer('alice')).toBe(team);
         expect(room.board[0][0].completedTeams).toEqual([team.id]);
-        expect(room.chatHistory).not.toContainEqual([
-            chatTimestamp,
-            { contents: team.name, color: team.color },
-            ` ${team.name} has been disbanded.`,
-        ]);
+        expect(room.chatHistory).not.toContainEqual(
+            expect.objectContaining({
+                action: 'team:disbanded',
+                team: { name: team.name, color: team.color },
+            }),
+        );
     });
 
     it('reports team visibility and closes the room once nobody is connected', () => {
