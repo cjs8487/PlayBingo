@@ -15,6 +15,7 @@ import { subscribe, unsubscribe } from '../../core/DatabaseEventListeners';
 import LocalTimer from '../../core/integration/races/LocalTimer';
 import Player from '../../core/Player';
 import Room from '../../core/Room';
+import { joinRoom } from '../../core/RoomServer';
 import { createUpdatePlayer } from '../../database/Rooms';
 
 jest.mock('../../database/Rooms');
@@ -108,7 +109,7 @@ afterEach(async () => {
 
 describe('handleJoin', () => {
     it('Creates a new player when a new player joins', async () => {
-        room.handleJoin(mockJoinAction, mockTokenPayload, mockSocket);
+        joinRoom(room, mockJoinAction, mockTokenPayload, mockSocket);
         expect(room.getPlayerById(mockTokenPayload.playerId)).toBeDefined();
         await flushRoomWrites();
         expect(createUpdatePlayer).toHaveBeenCalled();
@@ -126,7 +127,7 @@ describe('handleJoin', () => {
         const player = new Player(room, 'test', 'Test Player', false);
         player.addConnection(mockTokenPayload.uuid, mockSocket);
         room.createTeamForPlayer(player);
-        room.handleJoin(mockJoinAction, mockTokenPayload2, mockSocket2);
+        joinRoom(room, mockJoinAction, mockTokenPayload2, mockSocket2);
         expect(
             room.getPlayerById(mockTokenPayload.playerId)?.connections.size,
         ).toBe(2);
@@ -136,10 +137,10 @@ describe('handleJoin', () => {
     });
 
     it('Creates two new players when two new players join', async () => {
-        room.handleJoin(mockJoinAction, mockTokenPayload, mockSocket);
+        joinRoom(room, mockJoinAction, mockTokenPayload, mockSocket);
         expect(emitSpy).toHaveBeenCalledTimes(1);
         expect(emitSpy.mock.calls[0][0]).toBe('players:join');
-        room.handleJoin(mockJoinAction, mockTokenPayloadPlayer2, mockSocket2);
+        joinRoom(room, mockJoinAction, mockTokenPayloadPlayer2, mockSocket2);
         expect(emitSpy).toHaveBeenCalledTimes(2);
         expect(emitSpy.mock.calls[1][0]).toBe('players:join');
         expect(room.getPlayerById(mockTokenPayload.playerId)).toBeDefined();
@@ -162,11 +163,11 @@ describe('handleJoin', () => {
         const onJoin = jest.fn();
         room.on('players:join', onJoin);
         mockJoinAction.payload = { nickname: 'player 1' };
-        room.handleJoin(mockJoinAction, mockTokenPayload, mockSocket);
+        joinRoom(room, mockJoinAction, mockTokenPayload, mockSocket);
         const player1 = room.getPlayerById(mockTokenPayload.playerId);
         const team1 = room.getTeamForPlayer(player1!.id);
         mockJoinAction.payload = { nickname: 'player 2' };
-        room.handleJoin(mockJoinAction, mockTokenPayloadPlayer2, mockSocket2);
+        joinRoom(room, mockJoinAction, mockTokenPayloadPlayer2, mockSocket2);
         const player2 = room.getPlayerById(mockTokenPayloadPlayer2.playerId);
         const team2 = room.getTeamForPlayer(player2!.id);
         expect(onJoin).toHaveBeenCalledTimes(2);
@@ -178,7 +179,7 @@ describe('handleJoin', () => {
         const onJoin = jest.fn();
         room.on('players:join', onJoin);
         mockJoinAction.payload = { nickname: 'spectator' };
-        room.handleJoin(mockJoinAction, mockTokenPayloadSpectator, mockSocket);
+        joinRoom(room, mockJoinAction, mockTokenPayloadSpectator, mockSocket);
         const player = room.getPlayerById(mockTokenPayloadSpectator.playerId);
         expect(player).not.toBeNull();
         expect(player).not.toBeUndefined();
@@ -190,8 +191,8 @@ describe('handleJoin', () => {
     it('Does not emit a join event when an existing player reconnects', () => {
         const onJoin = jest.fn();
         room.on('players:join', onJoin);
-        room.handleJoin(mockJoinAction, mockTokenPayload, mockSocket);
-        room.handleJoin(mockJoinAction, mockTokenPayload2, mockSocket2);
+        joinRoom(room, mockJoinAction, mockTokenPayload, mockSocket);
+        joinRoom(room, mockJoinAction, mockTokenPayload2, mockSocket2);
         expect(onJoin).toHaveBeenCalledTimes(1);
     });
 });
