@@ -77,7 +77,6 @@ rooms.post('/', async (req, res) => {
         variant,
         mode,
         lineCount,
-        generationMode,
         hideCard,
         spectator,
         exploration,
@@ -378,7 +377,12 @@ async function getOrLoadRoom(slug: string): Promise<Room | null> {
     );
     newRoom.computeVictoryMasks();
 
+    const occupiedTeams = new Set(
+        dbRoom.players.map((player) => player.teamId),
+    );
     dbRoom.teams.forEach((dbTeam) => {
+        if (!occupiedTeams.has(dbTeam.id)) return;
+
         const team = new Team(newRoom, dbTeam.id, dbTeam.name, dbTeam.color);
         newRoom.teams.set(team.id, team);
     });
@@ -415,7 +419,6 @@ async function getOrLoadRoom(slug: string): Promise<Room | null> {
             newRoom.raceHandler = new RacetimeHandler(newRoom);
             if (dbRoom.racetimeRoom) {
                 newRoom.raceHandler.connect(dbRoom.racetimeRoom);
-                await newRoom.connectRacetimeWebSocket();
             }
             break;
         case RaceHandler.LOCAL:
@@ -525,6 +528,9 @@ async function getOrLoadRoom(slug: string): Promise<Room | null> {
 
     // Subscribe the room to database event listeners
     subscribe(newRoom);
+    if (dbRoom.raceHandler === RaceHandler.RACETIME && dbRoom.racetimeRoom) {
+        await newRoom.connectRacetimeWebSocket();
+    }
 
     return newRoom;
 }
