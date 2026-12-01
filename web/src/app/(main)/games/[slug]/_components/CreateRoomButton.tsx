@@ -13,8 +13,9 @@ import {
 } from '@mui/material';
 import type { Variant } from '@playbingo/types';
 import { useRouter } from 'next/navigation';
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { toast } from 'react-toastify';
+import { useCopyToClipboard } from 'react-use';
 import { defaultBoardSize, getBoardSizes } from './BoardSizes';
 
 const roomAdjectives = [
@@ -52,6 +53,39 @@ const passwordCharacters =
 
 function pickRandom(pool: readonly string[] | string) {
     return pool[Math.floor(Math.random() * pool.length)];
+}
+
+function RoomPasswordToast({
+    password,
+    closeToast,
+}: {
+    password: string;
+    closeToast: () => void;
+}) {
+    const [copyState, copyToClipboard] = useCopyToClipboard();
+
+    useEffect(() => {
+        if (copyState.error || !copyState.noUserInteraction) {
+            alertError('Unable to copy the room password.');
+        } else if (copyState.value !== undefined) {
+            closeToast();
+        }
+    }, [closeToast, copyState]);
+
+    return (
+        <Button
+            fullWidth
+            color="inherit"
+            sx={{
+                justifyContent: 'space-between',
+                textTransform: 'none',
+            }}
+            onClick={() => copyToClipboard(password)}
+        >
+            <span>Room password: {password}</span>
+            <span>Copy</span>
+        </Button>
+    );
 }
 
 interface Props {
@@ -95,25 +129,10 @@ export default function CreateRoomButton({ slug, variants }: Props) {
             });
             toast.info(
                 ({ closeToast }) => (
-                    <Button
-                        fullWidth
-                        color="inherit"
-                        sx={{
-                            justifyContent: 'space-between',
-                            textTransform: 'none',
-                        }}
-                        onClick={async () => {
-                            try {
-                                await navigator.clipboard.writeText(password);
-                                closeToast();
-                            } catch {
-                                alertError('Unable to copy the room password.');
-                            }
-                        }}
-                    >
-                        <span>Room password: {password}</span>
-                        <span>Copy</span>
-                    </Button>
+                    <RoomPasswordToast
+                        password={password}
+                        closeToast={closeToast}
+                    />
                 ),
                 {
                     autoClose: false,
