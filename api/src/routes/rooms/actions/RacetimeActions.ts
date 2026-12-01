@@ -1,12 +1,11 @@
 import { ConnectionService } from '@prisma/client';
+import { RoomTokenPayload } from '../../../auth/RoomAuth';
 import Room from '../../../core/Room';
+import { getConnectionForUser } from '../../../database/Connections';
 import { getRacetimeConfiguration } from '../../../database/games/Games';
-import { connectRoomToRacetime } from '../../../database/Rooms';
 import { racetimeHost } from '../../../Environment';
 import { getAccessToken } from '../../../lib/RacetimeConnector';
 import { ActionResult, unknownAction } from './Actions';
-import { getConnectionForUser } from '../../../database/Connections';
-import { RoomTokenPayload } from '../../../auth/RoomAuth';
 
 export const handleRacetimeAction = async (
     room: Room,
@@ -141,8 +140,7 @@ const createRacetimeRoom = async (
         };
     }
     const url = `${racetimeHost}${relativePath}`;
-    await connectRoomToRacetime(room.slug, url).then();
-    room.handleRacetimeRoomCreated(url);
+    await room.handleRacetimeRoomCreated(url);
 
     return {
         code: 200,

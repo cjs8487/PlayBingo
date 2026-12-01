@@ -1,12 +1,22 @@
+import { GeneratorSettings, makeGeneratorSchema } from '@playbingo/shared';
+import { RoomData } from '@playbingo/types';
+import { DifficultyVariant, RaceHandler, Variant } from '@prisma/client';
 import { randomInt } from 'crypto';
 import { Router } from 'express';
 import { logError, logInfo, logWarn } from '../../Logger';
 import { createRoomToken, verifyRoomToken } from '../../auth/RoomAuth';
+import { subscribe, unsubscribe } from '../../core/DatabaseEventListeners';
+import Player from '../../core/Player';
 import Room, {
     BoardGenerationMode,
     BoardGenerationOptions,
 } from '../../core/Room';
 import { allRooms } from '../../core/RoomServer';
+import Team from '../../core/Team';
+import { isBoardSize } from '../../core/generation/BoardSizes';
+import { GenerationFailedError } from '../../core/generation/GenerationFailedError';
+import LocalTimer from '../../core/integration/races/LocalTimer';
+import RacetimeHandler from '../../core/integration/races/RacetimeHandler';
 import {
     createRoom,
     getFullRoomList,
@@ -17,22 +27,13 @@ import {
     getDifficultyVariant,
     getTags,
 } from '../../database/games/Games';
+import { getCategories } from '../../database/games/GoalCategories';
+import { getGoalList, goalsForGameFull } from '../../database/games/Goals';
+import { getVariant } from '../../database/games/Variants';
 import { chunk } from '../../util/Array';
+import { roomBoardSizes } from '../../util/RoomBoardSizes';
 import { randomWord, slugAdjectives, slugNouns } from '../../util/Words';
 import { handleAction } from './actions/Actions';
-import { getGoalList, goalsForGameFull } from '../../database/games/Goals';
-import { RoomData } from '@playbingo/types';
-import Player from '../../core/Player';
-import { GeneratorSettings, makeGeneratorSchema } from '@playbingo/shared';
-import { getCategories } from '../../database/games/GoalCategories';
-import { getVariant } from '../../database/games/Variants';
-import { DifficultyVariant, RaceHandler, Variant } from '@prisma/client';
-import { GenerationFailedError } from '../../core/generation/GenerationFailedError';
-import RacetimeHandler from '../../core/integration/races/RacetimeHandler';
-import LocalTimer from '../../core/integration/races/LocalTimer';
-import { roomBoardSizes } from '../../util/RoomBoardSizes';
-import { isBoardSize } from '../../core/generation/BoardSizes';
-import Team from '../../core/Team';
 
 const rooms = Router();
 
@@ -76,7 +77,6 @@ rooms.post('/', async (req, res) => {
         variant,
         mode,
         lineCount,
-        generationMode,
         hideCard,
         spectator,
         exploration,
@@ -248,6 +248,10 @@ rooms.post('/', async (req, res) => {
         dbRoom.boardHeight,
         !!teamsEnabled,
     );
+
+    // Subscribe the room to database event listeners
+    subscribe(room);
+
     const options: BoardGenerationOptions = {
         mode: BoardGenerationMode.RANDOM,
     } as BoardGenerationOptions; // necessary cast to avoid auto-narrowing
@@ -280,6 +284,7 @@ rooms.post('/', async (req, res) => {
     try {
         await room.generateBoard(options);
     } catch (e) {
+        unsubscribe(room.id);
         if (e instanceof GenerationFailedError) {
             res.status(422).send(e.message);
             return;
@@ -372,7 +377,12 @@ async function getOrLoadRoom(slug: string): Promise<Room | null> {
     );
     newRoom.computeVictoryMasks();
 
+    const occupiedTeams = new Set(
+        dbRoom.players.map((player) => player.teamId),
+    );
     dbRoom.teams.forEach((dbTeam) => {
+        if (!occupiedTeams.has(dbTeam.id)) return;
+
         const team = new Team(newRoom, dbTeam.id, dbTeam.name, dbTeam.color);
         newRoom.teams.set(team.id, team);
     });
@@ -409,7 +419,6 @@ async function getOrLoadRoom(slug: string): Promise<Room | null> {
             newRoom.raceHandler = new RacetimeHandler(newRoom);
             if (dbRoom.racetimeRoom) {
                 newRoom.raceHandler.connect(dbRoom.racetimeRoom);
-                await newRoom.connectRacetimeWebSocket();
             }
             break;
         case RaceHandler.LOCAL:
@@ -516,6 +525,13 @@ async function getOrLoadRoom(slug: string): Promise<Room | null> {
     });
 
     allRooms.set(slug, newRoom);
+
+    // Subscribe the room to database event listeners
+    subscribe(newRoom);
+    if (dbRoom.raceHandler === RaceHandler.RACETIME && dbRoom.racetimeRoom) {
+        await newRoom.connectRacetimeWebSocket();
+    }
+
     return newRoom;
 }
 

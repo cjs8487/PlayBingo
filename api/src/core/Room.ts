@@ -1,27 +1,28 @@
 import { GeneratorSettings } from '@playbingo/shared';
-import { randomUUID } from 'node:crypto';
 import {
+    Cell,
     ChangeColorAction,
     ChangeRaceHandlerAction,
     ChatAction,
     ChatMessage,
     JoinAction,
+    JoinTeamAction,
     LeaveAction,
     MarkAction,
     NewCardAction,
-    Cell,
     Player as PlayerData,
-    Team as TeamData,
     RevealedCell,
     RoomData,
     ServerMessage,
-    UnmarkAction,
     SetChatEnabledAction,
-    JoinTeamAction,
     SetTeamsEnabledAction,
+    Team as TeamData,
+    UnmarkAction,
 } from '@playbingo/types';
-import { BingoMode } from '@prisma/client';
+import { BingoMode, Category } from '@prisma/client';
+import EventEmitter from 'events';
 import { DateTime } from 'luxon';
+import { randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
 import { roomCleanupInactive } from '../Environment';
 import { logDebug, logError, logInfo, logWarn } from '../Logger';
@@ -30,28 +31,8 @@ import {
     Permissions,
     RoomTokenPayload,
 } from '../auth/RoomAuth';
-import {
-    addChangeColorAction,
-    addChatAction,
-    addJoinAction,
-    addLeaveAction,
-    addMarkAction,
-    addUnmarkAction,
-    createUpdatePlayer,
-    createUpdateTeam,
-    setRoomBoard,
-    updateRaceHandler,
-    updateTeamsEnabled,
-} from '../database/Rooms';
 import { isStaff } from '../database/Users';
-import {
-    getDifficultyGroupCount,
-    getDifficultyVariant,
-    isModerator,
-    useTypedRandom,
-} from '../database/games/Games';
-import { getCategories } from '../database/games/GoalCategories';
-import { goalsForGameFull } from '../database/games/Goals';
+import { isModerator } from '../database/games/Games';
 import { shuffle } from '../util/Array';
 import {
     computeLineMasks,
@@ -61,6 +42,7 @@ import {
 } from '../util/RoomUtils';
 import Player from './Player';
 import { allRooms } from './RoomServer';
+import Team from './Team';
 import { BoardGenerator } from './generation/BoardGenerator';
 import { GenerationFailedError } from './generation/GenerationFailedError';
 import {
@@ -72,7 +54,6 @@ import { generateSRLv5 } from './generation/SRLv5';
 import LocalTimer from './integration/races/LocalTimer';
 import RaceHandler from './integration/races/RaceHandler';
 import RacetimeHandler, { RaceData } from './integration/races/RacetimeHandler';
-import Team from './Team';
 
 export enum BoardGenerationMode {
     RANDOM = 'Random',
@@ -103,12 +84,77 @@ export type BoardGenerationOptions =
     | BoardGenerationOptionsSRLv5
     | BoardGenerationOptionsDifficulty;
 
+export interface BoardGenerationInputs {
+    goals: GeneratorGoal[];
+    categories: Category[];
+    typedRandom?: boolean;
+    difficulty?: {
+        groups: number | null | undefined;
+        goalAmounts: number[] | undefined;
+    };
+}
+
+export interface RoomEvents {
+    'board:generationRequested': (
+        options: BoardGenerationOptions,
+        supply: (inputs: Promise<BoardGenerationInputs>) => void,
+    ) => void;
+    'player:membershipChanged': (player: Player, timestamp: Date) => void;
+    'team:renamed': (player: Player, team: Team, timestamp: Date) => void;
+    'race:playerChanged': (player: Player) => void;
+    'race:startChanged': (startedAt: string | null) => void;
+    'race:finishChanged': (finishedAt: string | null) => void;
+    'race:handlerChanged': (handler: ReturnType<RaceHandler['key']>) => void;
+    'room:teamsEnabledChanged': (enabled: boolean) => void;
+    'racetime:created': (url: string) => void;
+    'racetime:disconnected': () => void;
+    'room:closed': () => void;
+    'player:connected': (player: Player, timestamp: Date) => void;
+    'player:chat': (player: Player, message: string, timestamp: Date) => void;
+    'players:join': (player: Player, timestamp: Date) => void;
+    'players:leave': (player: Player, timestamp: Date) => void;
+    'player:colorChanged': (
+        player: Player,
+        newColor: string,
+        oldColor: string,
+        timestamp: Date,
+    ) => void;
+    'board:cellUpdate': (
+        cell: Cell,
+        row: number,
+        col: number,
+        timestamp: Date,
+    ) => void;
+    'board:goalMarked': (
+        cell: Cell,
+        row: number,
+        col: number,
+        player: Player,
+        timestamp: Date,
+    ) => void;
+    'board:goalUnmarked': (
+        cell: Cell,
+        row: number,
+        col: number,
+        player: Player,
+        timestamp: Date,
+    ) => void;
+    'board:regenerated': (
+        board: RevealedCell[][],
+        options: BoardGenerationOptions,
+        timestamp: Date,
+    ) => void;
+    'board:revealed': (player: Player, timestamp: Date) => void;
+    chatSent: (message: ChatMessage, timestamp: Date) => void;
+    'system:message': (message: ChatMessage, timestamp: Date) => void;
+}
+
 /**
  * Represents a room in the PlayBingo service. A room is container for a single
  * "game" of bingo, containing the board, game state, history, and all other
  * game level data.
  */
-export default class Room {
+export default class Room extends EventEmitter {
     name: string;
     game: string;
     gameSlug: string;
@@ -166,6 +212,8 @@ export default class Room {
         public boardHeight: number = 5,
         teamsEnabled: boolean = false,
     ) {
+        super();
+
         this.name = name;
         this.game = game;
         this.gameSlug = gameSlug;
@@ -281,6 +329,50 @@ export default class Room {
         }
     }
 
+    //#region EventEmitter
+    on<Event extends keyof RoomEvents>(
+        event: Event,
+        listener: RoomEvents[Event],
+    ): this {
+        return super.on(event, listener);
+    }
+
+    once<Event extends keyof RoomEvents>(
+        event: Event,
+        listener: RoomEvents[Event],
+    ): this {
+        return super.once(event, listener);
+    }
+
+    off<Event extends keyof RoomEvents>(
+        event: Event,
+        listener: RoomEvents[Event],
+    ): this {
+        return super.off(event, listener);
+    }
+
+    addListener<Event extends keyof RoomEvents>(
+        event: Event,
+        listener: RoomEvents[Event],
+    ): this {
+        return super.addListener(event, listener);
+    }
+
+    removeListener<Event extends keyof RoomEvents>(
+        event: Event,
+        listener: RoomEvents[Event],
+    ): this {
+        return super.removeListener(event, listener);
+    }
+
+    emit<Event extends keyof RoomEvents>(
+        event: Event,
+        ...args: Parameters<RoomEvents[Event]>
+    ): boolean {
+        return super.emit(event, ...args);
+    }
+    //#endregion
+
     getAllPlayers(): Player[] {
         const players: Player[] = [...this.spectators.values()];
         this.teams.forEach((team) => {
@@ -358,10 +450,6 @@ export default class Room {
             this.removePlayerFromTeam(player, oldTeam);
             this.spectators.set(player.id, player);
             this.sendChat(`${player.nickname} is now spectating`, timestamp);
-            if (oldTeam) {
-                createUpdateTeam(this.id, oldTeam).then();
-            }
-            createUpdatePlayer(this.id, player).then();
         } else {
             this.spectators.delete(player.id);
             const team = this.createTeamForPlayer(player);
@@ -374,8 +462,8 @@ export default class Room {
                 ],
                 timestamp,
             );
-            this.persistPlayer(player);
         }
+        this.emit('player:membershipChanged', player, timestamp);
         player.syncBoard();
         return true;
     }
@@ -405,23 +493,6 @@ export default class Room {
         }
     }
 
-    /**
-     * Writes a player and their team to the database. The team is written
-     * first, since the player record references it.
-     */
-    private persistPlayer(player: Player) {
-        const team = player.teamId ? this.teams.get(player.teamId) : undefined;
-        if (!team) {
-            createUpdatePlayer(this.id, player).then();
-            return;
-        }
-        createUpdateTeam(this.id, team)
-            .then(() => createUpdatePlayer(this.id, player))
-            .catch((e) =>
-                this.logError(`Failed to persist player state - ${e}`),
-            );
-    }
-
     spectatorObfuscateBoard(): Cell[][] {
         let exploredGoals = 0n;
         this.teams.forEach((team) => {
@@ -447,9 +518,17 @@ export default class Room {
     async generateBoard(options: BoardGenerationOptions) {
         this.lastGenerationMode = options;
         const { mode, seed } = options;
-        const goals = await goalsForGameFull(this.gameSlug);
+        const inputs: Promise<BoardGenerationInputs>[] = [];
+        this.emit(
+            'board:generationRequested',
+            options,
+            (data: Promise<BoardGenerationInputs>) => inputs.push(data),
+        );
+        const [data] = await Promise.all(inputs);
+        if (!data)
+            throw new Error('No board generation input source is subscribed');
+        const { goals, categories } = data;
         let goalList: GeneratorGoal[];
-        const categories = await getCategories(this.gameSlug);
         const categoryMaxes: { [k: string]: number } = {};
         categories.forEach((cat) => {
             categoryMaxes[cat.name] = cat.max <= 0 ? -1 : cat.max;
@@ -512,13 +591,9 @@ export default class Room {
                         goalList.shift();
                         break;
                     case BoardGenerationMode.DIFFICULTY:
-                        const { difficulty } = options;
-                        const variant = await getDifficultyVariant(difficulty);
-                        const numGroups = await getDifficultyGroupCount(
-                            this.gameSlug,
-                        );
-
-                        if (!numGroups || !variant) {
+                        const numGroups = data.difficulty?.groups;
+                        const goalAmounts = data.difficulty?.goalAmounts;
+                        if (!numGroups || !goalAmounts) {
                             this.logError(
                                 'Invalid game configuration for difficulty variants',
                             );
@@ -556,10 +631,7 @@ export default class Room {
                         goalList = [];
                         groupedGoals.forEach((group, index) => {
                             shuffle(group);
-                            const toAdd = group.splice(
-                                0,
-                                variant.goalAmounts[index],
-                            );
+                            const toAdd = group.splice(0, goalAmounts[index]);
                             goalList.push(...toAdd);
                         });
 
@@ -572,7 +644,7 @@ export default class Room {
                         shuffle(goalList, seed);
                         break;
                     case BoardGenerationMode.RANDOM:
-                        if (await useTypedRandom(this.gameSlug)) {
+                        if (data.typedRandom) {
                             goalList = generateRandomTyped(goals, seed);
                             goalList.shift();
                         } else {
@@ -595,12 +667,7 @@ export default class Room {
         this.raceHandler.resetTimer();
 
         this.sendSyncBoard();
-        await setRoomBoard(
-            this.id,
-            this.board.flat().map((cell) => cell.goal.id),
-            this.boardWidth,
-            this.boardHeight,
-        );
+        this.emit('board:regenerated', this.board, options, new Date());
     }
 
     getPlayerData(): { teams: TeamData[]; spectators: PlayerData[] } {
@@ -677,6 +744,7 @@ export default class Room {
 
         const timestamp = new Date();
         if (newPlayer) {
+            this.emit('players:join', player, timestamp);
             if (playerTeam) {
                 this.sendChat(
                     [
@@ -696,14 +764,7 @@ export default class Room {
         }
 
         player.addConnection(auth.uuid, socket);
-        addJoinAction(
-            this.id,
-            player.id,
-            player.nickname,
-            playerTeam?.id,
-            timestamp,
-        ).then();
-        this.persistPlayer(player);
+        this.emit('player:connected', player, timestamp);
         return {
             action: 'connected',
             board: {
@@ -756,10 +817,9 @@ export default class Room {
         if (oldTeam) {
             if (oldTeam.id !== team.id) {
                 this.removePlayerFromTeam(player, oldTeam);
-                createUpdateTeam(this.id, oldTeam).then();
             } else if (action.payload.teamName) {
                 // player changed the team name
-                this.persistPlayer(player);
+                this.emit('team:renamed', player, team, new Date());
                 this.sendChat(
                     [
                         {
@@ -779,7 +839,7 @@ export default class Room {
         this.spectators.delete(player.id);
         player.teamId = team.id;
         team.addPlayer(player);
-        this.persistPlayer(player);
+        this.emit('player:membershipChanged', player, new Date());
         this.sendChat(
             [
                 {
@@ -834,13 +894,7 @@ export default class Room {
         } else {
             this.sendChat(`${player.nickname} has left.`, timestamp);
         }
-        addLeaveAction(
-            this.id,
-            player.id,
-            player.nickname,
-            playerTeam?.id,
-            timestamp,
-        ).then();
+        this.emit('players:leave', player, timestamp);
         const anyoneConnected =
             this.teams.values().some((team) => team.showInRoom()) ||
             this.spectators
@@ -863,13 +917,7 @@ export default class Room {
         if (!chatMessage) return;
         const timestamp = new Date();
         this.sendChat(`${player.nickname}: ${chatMessage}`, timestamp);
-        addChatAction(
-            this.id,
-            player.id,
-            player.nickname,
-            chatMessage,
-            timestamp,
-        ).then();
+        this.emit('player:chat', player, chatMessage, timestamp);
     }
 
     handleMark(
@@ -895,6 +943,14 @@ export default class Room {
         team.mark(row, col);
         this.sendCellUpdate(row, col);
         const timestamp = new Date();
+        this.emit(
+            'board:goalMarked',
+            this.board[row][col],
+            row,
+            col,
+            player,
+            timestamp,
+        );
         this.sendChat(
             [
                 {
@@ -905,7 +961,6 @@ export default class Room {
             ],
             timestamp,
         );
-        addMarkAction(this.id, player.id, team.id, row, col, timestamp).then();
         this.checkWinConditions();
     }
 
@@ -927,6 +982,14 @@ export default class Room {
         team.unmark(unRow, unCol);
         this.sendCellUpdate(unRow, unCol);
         const timestamp = new Date();
+        this.emit(
+            'board:goalUnmarked',
+            this.board[unRow][unCol],
+            unRow,
+            unCol,
+            player,
+            timestamp,
+        );
         this.sendChat(
             [
                 {
@@ -937,14 +1000,6 @@ export default class Room {
             ],
             timestamp,
         );
-        addUnmarkAction(
-            this.id,
-            player.id,
-            team.id,
-            unRow,
-            unCol,
-            timestamp,
-        ).then();
         this.checkWinConditions();
     }
 
@@ -965,17 +1020,9 @@ export default class Room {
             return { action: 'unauthorized' };
         }
         const timestamp = new Date();
-        addChangeColorAction(
-            this.id,
-            player.id,
-            team.id,
-            team.name,
-            team.color,
-            color,
-            timestamp,
-        ).then();
+        const oldColor = team.color;
         team.color = color;
-        createUpdateTeam(this.id, team).then();
+        this.emit('player:colorChanged', player, color, oldColor, timestamp);
         this.sendChat(
             [
                 {
@@ -1001,6 +1048,12 @@ export default class Room {
             // the board from the previous settings
             this.generateBoard(this.lastGenerationMode);
         }
+        this.emit(
+            'board:regenerated',
+            this.board,
+            this.lastGenerationMode,
+            new Date(),
+        );
     }
 
     handleStartTimer() {
@@ -1021,7 +1074,7 @@ export default class Room {
                 break;
         }
         this.sendRoomData();
-        updateRaceHandler(this.id, this.raceHandler.key()).then();
+        this.emit('race:handlerChanged', this.raceHandler.key());
     }
 
     handleResetTimer() {
@@ -1044,7 +1097,8 @@ export default class Room {
         return true;
     }
 
-    async handleRacetimeRoomCreated(url: string) {
+    handleRacetimeRoomCreated(url: string) {
+        this.emit('racetime:created', url);
         this.sendServerMessage({
             action: 'updateRoomData',
             roomData: {
@@ -1083,7 +1137,7 @@ export default class Room {
 
     handleSetTeamsEnabled(action: SetTeamsEnabledAction) {
         this.teamsEnabled = action.payload.enabled;
-        updateTeamsEnabled(this.id, this.teamsEnabled).then();
+        this.emit('room:teamsEnabledChanged', this.teamsEnabled);
         this.sendRoomData();
     }
     //#endregion
@@ -1123,6 +1177,7 @@ export default class Room {
                 this.chatHistory.push([message]);
             }
             this.sendServerMessage({ action: 'chat', message: [message] });
+            this.emit('chatSent', [message], eventTimestamp);
         } else {
             const timestamp = this.getTimestamp(eventTimestamp);
             if (timestamp) {
@@ -1130,6 +1185,7 @@ export default class Room {
             }
             this.chatHistory.push(message);
             this.sendServerMessage({ action: 'chat', message: message });
+            this.emit('chatSent', message, eventTimestamp);
         }
     }
 
@@ -1479,6 +1535,7 @@ export default class Room {
             });
         });
         allRooms.delete(this.slug);
+        this.emit('room:closed');
     }
 
     revealCardForPlayer(player: Player) {
@@ -1498,6 +1555,7 @@ export default class Room {
                 timestamp,
             );
         }
+        this.emit('board:revealed', player, timestamp);
         player.sendMessage({
             action: 'syncBoard',
             board: {
