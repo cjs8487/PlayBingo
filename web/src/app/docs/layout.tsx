@@ -2,6 +2,8 @@
 import { Box } from '@mui/material';
 import Footer from '../../components/footer/Footer';
 import Header from './_components/Header';
+import { Suspense } from 'react';
+import { Loading } from 'mdi-material-ui';
 
 export default function DocsLayout({ children }: LayoutProps<'/docs'>) {
     return (
@@ -18,7 +20,7 @@ export default function DocsLayout({ children }: LayoutProps<'/docs'>) {
                     flexGrow: 1,
                 }}
             >
-                {children}
+                <Suspense fallback={<Loading />}>{children}</Suspense>
             </Box>
             <Footer />
         </Box>
