@@ -23,7 +23,6 @@ import { BingoMode, Category } from '@prisma/client';
 import EventEmitter from 'events';
 import { DateTime } from 'luxon';
 import { randomUUID } from 'node:crypto';
-import { WebSocket } from 'ws';
 import { roomCleanupInactive } from '../Environment';
 import { logDebug, logError, logInfo, logWarn } from '../Logger';
 import {
@@ -40,6 +39,7 @@ import {
     listToBoard,
     rowColToMask,
 } from '../util/RoomUtils';
+import { PlayBingoSocketLike } from './PlayBingoSocket';
 import Player from './Player';
 import { allRooms } from './RoomServer';
 import Team from './Team';
@@ -666,7 +666,10 @@ export default class Room extends EventEmitter {
         this.teams.forEach((team) => team.reset());
         this.raceHandler.resetTimer();
 
-        this.sendSyncBoard();
+        this.getAllPlayers().forEach((player) => {
+            player.boardHidden = this.hideCard;
+        });
+        this.markActive();
         this.emit('board:regenerated', this.board, options, new Date());
     }
 
@@ -714,7 +717,7 @@ export default class Room extends EventEmitter {
     handleJoin(
         action: JoinAction,
         auth: RoomTokenPayload,
-        socket: WebSocket,
+        socket: PlayBingoSocketLike,
     ): ServerMessage {
         let player = this.getPlayerById(auth.playerId);
         let playerTeam = player?.teamId
@@ -857,18 +860,26 @@ export default class Room extends EventEmitter {
         };
     }
 
+    /**
+     * Handles a leave action
+     * @param action The action object from the protocol
+     * @param auth The room token payload representing the requestors
+     * authorization to perform this action
+     * @param token The token from the request
+     * @returns Whether a connection was removed
+     */
     handleLeave(
         action: LeaveAction,
         auth: RoomTokenPayload,
         token: string,
-    ): ServerMessage {
-        // closeConnection reports whether it owned the connection, so find
+    ): boolean {
+        // removeConnection reports whether it owned the connection, so find
         // stops as soon as the owning player has cleaned it up
         const player = this.getAllPlayers().find((p) =>
-            p.closeConnection(auth.uuid),
+            p.removeConnection(auth.uuid),
         );
         if (!player) {
-            return { action: 'unauthorized' };
+            return false;
         }
         const hasLeft = !player.hasConnections();
         const timestamp = new Date();
@@ -876,7 +887,7 @@ export default class Room extends EventEmitter {
             this.handleDisconnectedPlayer(player, timestamp);
         }
         invalidateToken(token);
-        return { action: 'disconnected' };
+        return true;
     }
 
     private handleDisconnectedPlayer(player: Player, timestamp: Date) {
@@ -941,7 +952,6 @@ export default class Room extends EventEmitter {
         this.board[row][col].completedTeams.push(team.id);
         this.board[row][col].completedTeams.sort((a, b) => a.localeCompare(b));
         team.mark(row, col);
-        this.sendCellUpdate(row, col);
         const timestamp = new Date();
         this.emit(
             'board:goalMarked',
@@ -980,7 +990,6 @@ export default class Room extends EventEmitter {
             unCol
         ].completedTeams.filter((teamId) => teamId !== team.id);
         team.unmark(unRow, unCol);
-        this.sendCellUpdate(unRow, unCol);
         const timestamp = new Date();
         this.emit(
             'board:goalUnmarked',
@@ -1048,12 +1057,6 @@ export default class Room extends EventEmitter {
             // the board from the previous settings
             this.generateBoard(this.lastGenerationMode);
         }
-        this.emit(
-            'board:regenerated',
-            this.board,
-            this.lastGenerationMode,
-            new Date(),
-        );
     }
 
     handleStartTimer() {
@@ -1082,7 +1085,7 @@ export default class Room extends EventEmitter {
         this.sendRoomData();
     }
 
-    handleSocketClose(ws: WebSocket) {
+    handleSocketClose(ws: PlayBingoSocketLike) {
         // handleSocketClose reports whether it owned the socket, so find stops
         // as soon as the owning player has cleaned it up
         const player = this.getAllPlayers().find((p) =>
@@ -1167,6 +1170,7 @@ export default class Room extends EventEmitter {
         if (!this.chatEnabled) {
             return;
         }
+        this.markActive();
         if (typeof message === 'string') {
             const timestamp = this.getTimestamp(eventTimestamp);
             if (timestamp) {
@@ -1176,7 +1180,6 @@ export default class Room extends EventEmitter {
             } else {
                 this.chatHistory.push([message]);
             }
-            this.sendServerMessage({ action: 'chat', message: [message] });
             this.emit('chatSent', [message], eventTimestamp);
         } else {
             const timestamp = this.getTimestamp(eventTimestamp);
@@ -1184,28 +1187,30 @@ export default class Room extends EventEmitter {
                 message.unshift(`[${this.getTimestamp(eventTimestamp)}] `);
             }
             this.chatHistory.push(message);
-            this.sendServerMessage({ action: 'chat', message: message });
             this.emit('chatSent', message, eventTimestamp);
         }
     }
 
     sendSystemMessage(message: string) {
-        const timestamp = this.getTimestamp(new Date());
+        const eventTimestamp = new Date();
+        const timestamp = this.getTimestamp(eventTimestamp);
         if (timestamp) {
             this.chatHistory.push([`[${timestamp}] ${message}`]);
         } else {
             this.chatHistory.push([message]);
         }
-        this.sendServerMessage({ action: 'chat', message: [message] }, false);
+        this.emit('system:message', [message], eventTimestamp);
     }
 
     sendCellUpdate(row: number, col: number) {
-        this.sendServerMessage({
-            action: 'cellUpdate',
+        this.markActive();
+        this.emit(
+            'board:cellUpdate',
+            this.board[row][col],
             row,
             col,
-            cell: this.board[row][col],
-        });
+            new Date(),
+        );
     }
 
     sendSyncBoard() {
@@ -1243,20 +1248,18 @@ export default class Room extends EventEmitter {
         });
     }
 
-    private sendServerMessage(
-        message: ServerMessage,
-        updateInactivity: boolean = true,
-    ) {
+    private sendServerMessage(message: ServerMessage) {
         this.getAllPlayers().forEach((player) => {
             player.sendMessage({ ...message, players: this.getPlayerData() });
         });
+        this.markActive();
+    }
 
-        if (updateInactivity) {
-            this.lastMessage = Date.now();
-            this.inactivityWarningTimeout?.refresh();
-            clearTimeout(this.closeTimeout);
-            this.closeTimeout = undefined;
-        }
+    private markActive() {
+        this.lastMessage = Date.now();
+        this.inactivityWarningTimeout?.refresh();
+        clearTimeout(this.closeTimeout);
+        this.closeTimeout = undefined;
     }
 
     /** Sends a chat message attributed to a team */
@@ -1555,16 +1558,8 @@ export default class Room extends EventEmitter {
                 timestamp,
             );
         }
+        player.boardHidden = false;
         this.emit('board:revealed', player, timestamp);
-        player.sendMessage({
-            action: 'syncBoard',
-            board: {
-                hidden: false,
-                board: this.board,
-                width: this.boardWidth,
-                height: this.boardHeight,
-            },
-        });
     }
 
     revealCardForAllPlayers() {
