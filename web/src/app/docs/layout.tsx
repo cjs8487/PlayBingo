@@ -9,19 +9,16 @@ export default function DocsLayout({ children }: LayoutProps<'/docs'>) {
     return (
         <Box
             sx={{
-                display: 'flex',
-                flexDirection: 'column',
-                height: '100vh',
+                display: 'grid',
+                gridTemplateColumns: '1fr',
+                gridTemplateRows: 'auto 1fr auto',
+                height: '100%',
+                maxHeight: '100%',
+                overflow: 'auto',
             }}
         >
             <Header />
-            <Box
-                sx={{
-                    flexGrow: 1,
-                }}
-            >
-                <Suspense fallback={<Loading />}>{children}</Suspense>
-            </Box>
+            <Suspense fallback={<Loading />}>{children}</Suspense>
             <Footer />
         </Box>
     );

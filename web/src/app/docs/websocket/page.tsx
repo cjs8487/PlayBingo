@@ -41,6 +41,8 @@ export default async function WebsocketDocs() {
         <Box
             sx={{
                 px: 8,
+                maxHeight: '100%',
+                overflowY: 'auto',
             }}
         >
             <ReactMarkdown
