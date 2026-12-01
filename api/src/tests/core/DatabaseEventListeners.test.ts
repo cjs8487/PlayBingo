@@ -1,22 +1,32 @@
 import { BingoMode } from '@prisma/client';
+import { mock } from 'jest-mock-extended';
 import {
     shutdownRoomDatabaseListeners,
     subscribe,
     unsubscribe,
 } from '../../core/DatabaseEventListeners';
 import Player from '../../core/Player';
-import Room from '../../core/Room';
+import Room, { BoardGenerationMode } from '../../core/Room';
 import {
     addChatAction,
     setRoomBoard,
     updateTeamsEnabled,
 } from '../../database/Rooms';
 
+import { useTypedRandom } from '../../database/games/Games';
+import { getCategories } from '../../database/games/GoalCategories';
+import { goalsForGameFull } from '../../database/games/Goals';
+
 jest.mock('../../database/Rooms');
+jest.mock('../../database/games/Games');
+jest.mock('../../database/games/GoalCategories');
+jest.mock('../../database/games/Goals');
 
 describe('DatabaseEventListeners', () => {
-    it('keeps board, action, and state writes in order after a failed write', async () => {
-        const room = new Room(
+    let room: Room;
+
+    beforeEach(() => {
+        room = new Room(
             'Room',
             'Game',
             'game',
@@ -31,6 +41,42 @@ describe('DatabaseEventListeners', () => {
             1,
         );
         subscribe(room);
+    });
+
+    afterEach(async () => {
+        await shutdownRoomDatabaseListeners();
+        jest.clearAllMocks();
+    });
+
+    it('loads generation inputs and persists the generated board', async () => {
+        const goals = Array.from({ length: 25 }, (_, index) =>
+            mock<Awaited<ReturnType<typeof goalsForGameFull>>[number]>({
+                id: `goal-${index}`,
+            }),
+        );
+        const goalIds = goals.map((goal) => goal.id);
+        jest.mocked(goalsForGameFull).mockResolvedValueOnce(goals);
+        jest.mocked(getCategories).mockResolvedValueOnce([]);
+        jest.mocked(useTypedRandom).mockResolvedValueOnce(false);
+
+        await room.generateBoard({ mode: BoardGenerationMode.RANDOM, seed: 1 });
+        await shutdownRoomDatabaseListeners();
+
+        expect(goalsForGameFull).toHaveBeenCalledWith(room.gameSlug);
+        expect(room.board).toHaveLength(5);
+        const boardGoalIds = room.board.flat().map((cell) => cell.goal.id);
+        expect(boardGoalIds).toHaveLength(25);
+        expect(boardGoalIds).toEqual(expect.arrayContaining(goalIds));
+        expect(setRoomBoard).toHaveBeenCalledWith(
+            room.id,
+            boardGoalIds,
+            5,
+            5,
+            expect.any(Date),
+        );
+    });
+
+    it('keeps board, action, and state writes in order after a failed write', async () => {
         const player = new Player(room, 'alice', 'Alice', false);
 
         let rejectBoard!: (error: Error) => void;
@@ -44,15 +90,10 @@ describe('DatabaseEventListeners', () => {
             .spyOn(room, 'logError')
             .mockImplementation(() => {});
 
-        room.emit(
-            'board:regenerated',
-            room.board,
-            room.lastGenerationMode,
-            new Date(),
-        );
+        room.emit('board:regenerated', room.board, room.lastGenerationMode);
         const onDrained = jest.fn();
         const drain = shutdownRoomDatabaseListeners().then(onDrained);
-        room.emit('player:chat', player, 'hello', new Date());
+        room.emit('chat:playerMessage', player, 'hello');
         unsubscribe(room.id);
         subscribe(room);
         room.emit('room:teamsEnabledChanged', true);

@@ -5,26 +5,17 @@ import {
     addLeaveAction,
     addMarkAction,
     addUnmarkAction,
-    setRoomBoard,
+    connectRoomToRacetime,
     createUpdatePlayer,
     createUpdateTeam,
-    updateStartTime,
+    disconnectRoomFromRacetime,
+    setRoomBoard,
     updateFinishTime,
     updateRaceHandler,
+    updateStartTime,
     updateTeamsEnabled,
-    connectRoomToRacetime,
-    disconnectRoomFromRacetime,
 } from '../database/Rooms';
-import {
-    getDifficultyGroupCount,
-    getDifficultyVariant,
-    useTypedRandom,
-} from '../database/games/Games';
-import { getCategories } from '../database/games/GoalCategories';
-import { goalsForGameFull } from '../database/games/Goals';
-import Room, { BoardGenerationMode } from './Room';
-import type Player from './Player';
-import type { RoomEvents } from './Room';
+import Room, { RoomEvents } from './Room';
 
 const roomListeners = new Map<string, () => void>();
 const roomQueueTails = new Map<
@@ -69,211 +60,310 @@ export function subscribe(room: Room): void {
         return;
     }
 
-    const onClose = () => unsubscribe(room.id);
-    // Capture state before queuing so rapid actions retain their original order.
-    const writePlayer = (player: Player) => {
-        const { id, nickname, teamId, userId, monitor, finishedAt } = player;
-        const playerState = {
-            id,
-            nickname,
-            teamId,
-            userId,
-            monitor,
-            finishedAt,
-        };
-        const team = teamId ? room.teams.get(teamId) : undefined;
-        const teamState = team && {
-            id: team.id,
-            name: team.name,
-            color: team.color,
-        };
+    const onTeamCreated: RoomEvents['team:created'] = (team, player) => {
         enqueue(room, async () => {
-            if (teamState) await createUpdateTeam(room.id, teamState);
-            await createUpdatePlayer(room.id, playerState);
+            await createUpdateTeam(room.id, team);
+            await createUpdatePlayer(room.id, player);
         });
     };
+    const onTeamDisbanded: RoomEvents['team:disbanded'] = (team) => {
+        enqueue(room, async () => {
+            await createUpdateTeam(room.id, team);
+        });
+    };
+
     const onTeamRenamed: RoomEvents['team:renamed'] = (_player, team) => {
-        const { id, name, color } = team;
-        enqueue(room, () => createUpdateTeam(room.id, { id, name, color }));
+        enqueue(room, async () => {
+            await createUpdateTeam(room.id, team);
+        });
     };
-    const onRaceStarted: RoomEvents['race:startChanged'] = (value) => {
-        enqueue(room, () =>
-            updateStartTime(room.id, value ? new Date(value) : null),
-        );
-    };
-    const onRaceFinished: RoomEvents['race:finishChanged'] = (value) => {
-        enqueue(room, () =>
-            updateFinishTime(room.id, value ? new Date(value) : null),
-        );
-    };
-    const onRaceHandlerChanged: RoomEvents['race:handlerChanged'] = (
-        handler,
-    ) => {
-        enqueue(room, () => updateRaceHandler(room.id, handler));
-    };
-    const onTeamsEnabledChanged: RoomEvents['room:teamsEnabledChanged'] = (
-        enabled,
-    ) => {
-        enqueue(room, () => updateTeamsEnabled(room.id, enabled));
-    };
-    const onRacetimeCreated: RoomEvents['racetime:created'] = (url) => {
-        enqueue(room, () => connectRoomToRacetime(room.slug, url));
-    };
-    const onRacetimeDisconnected = () => {
-        enqueue(room, () => disconnectRoomFromRacetime(room.slug));
-    };
-    const onPlayerConnected: RoomEvents['player:connected'] = (
-        player,
-        timestamp,
-    ) => {
-        const { id, nickname, teamId } = player;
-        enqueue(room, () =>
-            addJoinAction(room.id, id, nickname, teamId, timestamp),
-        );
-        writePlayer(player);
-    };
-    const onPlayersLeave: RoomEvents['players:leave'] = (player, timestamp) => {
-        const { id, nickname, teamId } = player;
-        enqueue(room, () =>
-            addLeaveAction(room.id, id, nickname, teamId, timestamp),
-        );
-    };
-    const onPlayerChat: RoomEvents['player:chat'] = (
-        player,
-        message,
-        timestamp,
-    ) => {
-        const { id, nickname } = player;
-        enqueue(room, () =>
-            addChatAction(room.id, id, nickname, message, timestamp),
-        );
-    };
-    const onBoardGoalMarked: RoomEvents['board:goalMarked'] = (
-        _cell,
-        row,
-        col,
-        player,
-        timestamp,
-    ) => {
-        const { id, teamId } = player;
-        if (teamId)
-            enqueue(room, () =>
-                addMarkAction(room.id, id, teamId, row, col, timestamp),
-            );
-    };
-    const onBoardGoalUnmarked: RoomEvents['board:goalUnmarked'] = (
-        _cell,
-        row,
-        col,
-        player,
-        timestamp,
-    ) => {
-        const { id, teamId } = player;
-        if (teamId)
-            enqueue(room, () =>
-                addUnmarkAction(room.id, id, teamId, row, col, timestamp),
-            );
-    };
-    const onBoardGenerationRequested: RoomEvents['board:generationRequested'] =
-        (options, supply) => {
-            const slug = room.gameSlug;
-            const newGenerator = room.newGenerator;
-            supply(
-                enqueue(room, async () => {
-                    const [goals, categories] = await Promise.all([
-                        goalsForGameFull(slug),
-                        getCategories(slug),
-                    ]);
-                    if (options.mode === BoardGenerationMode.DIFFICULTY) {
-                        const [groups, variant] = await Promise.all([
-                            getDifficultyGroupCount(slug),
-                            getDifficultyVariant(options.difficulty),
-                        ]);
-                        return {
-                            goals,
-                            categories,
-                            difficulty: {
-                                groups,
-                                goalAmounts: variant?.goalAmounts,
-                            },
-                        };
-                    }
-                    const typedRandom =
-                        options.mode === BoardGenerationMode.RANDOM &&
-                        !newGenerator &&
-                        (await useTypedRandom(slug));
-                    return { goals, categories, typedRandom };
-                }),
-            );
-        };
-    const onBoardRegenerated: RoomEvents['board:regenerated'] = (board) => {
-        const goalIds = board.flat().map((cell) => cell.goal.id);
-        const { boardWidth, boardHeight } = room;
-        enqueue(room, () =>
-            setRoomBoard(room.id, goalIds, boardWidth, boardHeight),
-        );
-    };
-    const onColorChanged: RoomEvents['player:colorChanged'] = (
+
+    const onColorChanged: RoomEvents['team:colorChanged'] = (
+        team,
         player,
         color,
         oldColor,
         timestamp,
     ) => {
-        const team = room.getTeamForPlayer(player.id);
         if (team) {
-            const { id, name } = team;
-            const playerId = player.id;
-            enqueue(room, () => createUpdateTeam(room.id, { id, name, color }));
-            enqueue(room, () =>
-                addChangeColorAction(
+            enqueue(room, async () => {
+                await createUpdateTeam(room.id, team);
+                await addChangeColorAction(
                     room.id,
-                    playerId,
-                    id,
-                    name,
+                    player.id,
+                    team.id,
+                    team.name,
                     oldColor,
                     color,
                     timestamp,
-                ),
-            );
+                );
+            });
         }
     };
-    room.on('player:membershipChanged', writePlayer);
+
+    const onLineCompleted: RoomEvents['team:lineCompleted'] = () => {
+        // no-op
+    };
+
+    const onTeamFinished: RoomEvents['team:finished'] = (team) => {
+        enqueue(room, async () => {
+            await createUpdateTeam(room.id, team);
+        });
+    };
+
+    const onTeamUnfinished: RoomEvents['team:unfinished'] = (team) => {
+        enqueue(room, async () => {
+            await createUpdateTeam(room.id, team);
+        });
+    };
+
+    const onPlayerTeamChanged: RoomEvents['player:teamChanged'] = (
+        player,
+        newTeam,
+        oldTeam,
+    ) => {
+        enqueue(room, async () => {
+            if (oldTeam) {
+                await createUpdateTeam(room.id, oldTeam);
+            }
+            if (newTeam) {
+                await createUpdateTeam(room.id, newTeam);
+            }
+            await createUpdatePlayer(room.id, player);
+        });
+    };
+
+    const onRaceHandlerChanged: RoomEvents['race:handlerChanged'] = (
+        handler,
+    ) => {
+        enqueue(room, async () => {
+            await updateRaceHandler(room.id, handler);
+        });
+    };
+
+    const onTeamsEnabledChanged: RoomEvents['room:teamsEnabledChanged'] = (
+        enabled,
+    ) => {
+        enqueue(room, async () => {
+            await updateTeamsEnabled(room.id, enabled);
+        });
+    };
+
+    const onInactivityWarning: RoomEvents['room:inactivityWarning'] = () => {
+        //no-op
+    };
+
+    const onRoomClosing: RoomEvents['room:closing'] = () => {
+        // no-op
+    };
+
+    const onRoomClose: RoomEvents['room:closed'] = () => {
+        unsubscribe(room.id);
+    };
+
+    const onPlayerJoined: RoomEvents['players:join'] = (
+        player,
+        team,
+        timestamp,
+    ) => {
+        enqueue(room, async () => {
+            if (team) {
+                await createUpdateTeam(room.id, team);
+            }
+            await createUpdatePlayer(room.id, player);
+            await addJoinAction(
+                room.id,
+                player.id,
+                player.nickname,
+                team?.id,
+                timestamp,
+            );
+        });
+    };
+
+    const onPlayerLeave: RoomEvents['players:leave'] = (player, timestamp) => {
+        const team = room.getTeamForPlayer(player.id);
+        enqueue(room, async () => {
+            await addLeaveAction(
+                room.id,
+                player.id,
+                player.nickname,
+                team?.id,
+                timestamp,
+            );
+        });
+    };
+
+    const onPlayerUpdated: RoomEvents['player:updated'] = (player) => {
+        enqueue(room, async () => {
+            await createUpdatePlayer(room.id, player);
+        });
+    };
+
+    const onCellUpdate: RoomEvents['board:cellUpdate'] = () => {
+        // no-op
+    };
+
+    const onPlayerChat: RoomEvents['chat:playerMessage'] = (
+        player,
+        message,
+        timestamp,
+    ) => {
+        const { id, nickname } = player;
+        enqueue(room, async () => {
+            await addChatAction(room.id, id, nickname, message, timestamp);
+        });
+    };
+
+    const onBoardGoalMarked: RoomEvents['board:goalMarked'] = (
+        _cell,
+        row,
+        col,
+        player,
+        team,
+        timestamp,
+    ) => {
+        enqueue(room, async () => {
+            await addMarkAction(
+                room.id,
+                player.id,
+                team.id,
+                row,
+                col,
+                timestamp,
+            );
+        });
+    };
+
+    const onGoalUnmarked: RoomEvents['board:goalUnmarked'] = (
+        _cell,
+        row,
+        col,
+        player,
+        team,
+        timestamp,
+    ) => {
+        enqueue(room, () =>
+            addUnmarkAction(room.id, player.id, team.id, row, col, timestamp),
+        );
+    };
+
+    const onBoardRegenerated: RoomEvents['board:regenerated'] = (
+        board,
+        _options,
+        timestamp,
+    ) => {
+        const goalIds = board.flat().map((cell) => cell.goal.id);
+        const { boardWidth, boardHeight } = room;
+        enqueue(room, async () => {
+            await setRoomBoard(
+                room.id,
+                goalIds,
+                boardWidth,
+                boardHeight,
+                timestamp,
+            );
+        });
+    };
+
+    const onTimerStarted: RoomEvents['timer:started'] = (startTime) => {
+        enqueue(room, async () => {
+            await updateStartTime(
+                room.id,
+                startTime ? new Date(startTime) : null,
+            );
+        });
+    };
+
+    const onTimerStopped: RoomEvents['timer:stopped'] = (finishTime) => {
+        enqueue(room, async () => {
+            await updateFinishTime(
+                room.id,
+                finishTime ? new Date(finishTime) : null,
+            );
+        });
+    };
+
+    const onTimerContinued: RoomEvents['timer:continued'] = () => {
+        enqueue(room, async () => {
+            await updateFinishTime(room.id, null);
+        });
+    };
+
+    const onTimerReset: RoomEvents['timer:reset'] = () => {
+        enqueue(room, async () => {
+            await updateStartTime(room.id, null);
+            await updateFinishTime(room.id, null);
+        });
+    };
+
+    const onRacetimeConnected: RoomEvents['racetime:connected'] = (url) => {
+        enqueue(room, async () => {
+            await connectRoomToRacetime(room.slug, url);
+        });
+    };
+
+    const onRacetimeDisconnected = () => {
+        enqueue(room, async () => {
+            await disconnectRoomFromRacetime(room.slug);
+        });
+    };
+
+    room.on('team:created', onTeamCreated);
+    room.on('team:disbanded', onTeamDisbanded);
     room.on('team:renamed', onTeamRenamed);
-    room.on('race:playerChanged', writePlayer);
-    room.on('race:startChanged', onRaceStarted);
-    room.on('race:finishChanged', onRaceFinished);
+    room.on('team:colorChanged', onColorChanged);
+    room.on('team:lineCompleted', onLineCompleted);
+    room.on('team:finished', onTeamFinished);
+    room.on('team:unfinished', onTeamUnfinished);
+    room.on('player:teamChanged', onPlayerTeamChanged);
     room.on('race:handlerChanged', onRaceHandlerChanged);
     room.on('room:teamsEnabledChanged', onTeamsEnabledChanged);
-    room.on('racetime:created', onRacetimeCreated);
-    room.on('racetime:disconnected', onRacetimeDisconnected);
-    room.on('player:colorChanged', onColorChanged);
-    room.on('player:connected', onPlayerConnected);
-    room.on('players:leave', onPlayersLeave);
-    room.on('player:chat', onPlayerChat);
+    room.on('room:inactivityWarning', onInactivityWarning);
+    room.on('room:closing', onRoomClosing);
+    room.on('room:closing', onRoomClose);
+    room.on('players:join', onPlayerJoined);
+    room.on('players:leave', onPlayerLeave);
+    room.on('player:updated', onPlayerUpdated);
+    room.on('chat:playerMessage', onPlayerChat);
+    room.on('board:cellUpdate', onCellUpdate);
     room.on('board:goalMarked', onBoardGoalMarked);
-    room.on('board:goalUnmarked', onBoardGoalUnmarked);
-    room.on('board:generationRequested', onBoardGenerationRequested);
+    room.on('board:goalUnmarked', onGoalUnmarked);
     room.on('board:regenerated', onBoardRegenerated);
-    room.once('room:closed', onClose);
+    room.on('timer:started', onTimerStarted);
+    room.on('timer:stopped', onTimerStopped);
+    room.on('timer:continued', onTimerContinued);
+    room.on('timer:reset', onTimerReset);
+    room.on('racetime:connected', onRacetimeConnected);
+    room.on('racetime:disconnected', onRacetimeDisconnected);
     roomListeners.set(room.id, () => {
-        room.off('player:membershipChanged', writePlayer);
+        room.off('team:created', onTeamCreated);
+        room.off('team:disbanded', onTeamDisbanded);
         room.off('team:renamed', onTeamRenamed);
-        room.off('race:playerChanged', writePlayer);
-        room.off('race:startChanged', onRaceStarted);
-        room.off('race:finishChanged', onRaceFinished);
+        room.off('team:colorChanged', onColorChanged);
+        room.off('team:lineCompleted', onLineCompleted);
+        room.off('team:finished', onTeamFinished);
+        room.off('team:unfinished', onTeamUnfinished);
+        room.off('player:teamChanged', onPlayerTeamChanged);
         room.off('race:handlerChanged', onRaceHandlerChanged);
         room.off('room:teamsEnabledChanged', onTeamsEnabledChanged);
-        room.off('racetime:created', onRacetimeCreated);
-        room.off('racetime:disconnected', onRacetimeDisconnected);
-        room.off('player:colorChanged', onColorChanged);
-        room.off('player:connected', onPlayerConnected);
-        room.off('players:leave', onPlayersLeave);
-        room.off('player:chat', onPlayerChat);
+        room.off('room:inactivityWarning', onInactivityWarning);
+        room.off('room:closing', onRoomClosing);
+        room.off('room:closing', onRoomClose);
+        room.off('players:join', onPlayerJoined);
+        room.off('players:leave', onPlayerLeave);
+        room.off('player:updated', onPlayerUpdated);
+        room.off('chat:playerMessage', onPlayerChat);
+        room.off('board:cellUpdate', onCellUpdate);
         room.off('board:goalMarked', onBoardGoalMarked);
-        room.off('board:goalUnmarked', onBoardGoalUnmarked);
-        room.off('board:generationRequested', onBoardGenerationRequested);
+        room.off('board:goalUnmarked', onGoalUnmarked);
         room.off('board:regenerated', onBoardRegenerated);
-        room.off('room:closed', onClose);
+        room.off('timer:started', onTimerStarted);
+        room.off('timer:stopped', onTimerStopped);
+        room.off('timer:continued', onTimerContinued);
+        room.off('timer:reset', onTimerReset);
+        room.off('racetime:connected', onRacetimeConnected);
+        room.off('racetime:disconnected', onRacetimeDisconnected);
     });
 }
 

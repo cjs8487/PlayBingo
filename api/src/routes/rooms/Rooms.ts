@@ -1,6 +1,12 @@
+import { DateTime, Duration } from 'luxon';
 import { GeneratorSettings, makeGeneratorSchema } from '@playbingo/shared';
-import { RoomData } from '@playbingo/types';
-import { DifficultyVariant, RaceHandler, Variant } from '@prisma/client';
+import { ChatMessage, RoomData } from '@playbingo/types';
+import {
+    DifficultyVariant,
+    RaceHandler,
+    RoomAction,
+    Variant,
+} from '@prisma/client';
 import { randomInt } from 'crypto';
 import { Router } from 'express';
 import { logError, logInfo, logWarn } from '../../Logger';
@@ -382,7 +388,6 @@ async function getOrLoadRoom(slug: string): Promise<Room | null> {
     );
     dbRoom.teams.forEach((dbTeam) => {
         if (!occupiedTeams.has(dbTeam.id)) return;
-
         const team = new Team(newRoom, dbTeam.id, dbTeam.name, dbTeam.color);
         newRoom.teams.set(team.id, team);
     });
@@ -429,100 +434,7 @@ async function getOrLoadRoom(slug: string): Promise<Room | null> {
             break;
     }
 
-    dbRoom.history.forEach((action) => {
-        const {
-            nickname,
-            newColor,
-            oldColor,
-            row,
-            col,
-            message,
-            player: playerId,
-        } = action.payload as any;
-        const { timestamp } = action;
-
-        const player = playerId ? newRoom.getPlayerById(playerId) : undefined;
-        const team = player?.teamId
-            ? newRoom.teams.get(player.teamId)
-            : undefined;
-        const actor = player ? player.getDisplayName() : nickname;
-
-        switch (action.action) {
-            case 'JOIN':
-                newRoom.sendChat(
-                    [
-                        { contents: nickname, color: team?.color ?? 'white' },
-                        ' has joined.',
-                    ],
-                    timestamp,
-                );
-                break;
-            case 'LEAVE':
-                newRoom.sendChat(
-                    [
-                        { contents: nickname, color: team?.color ?? 'white' },
-                        ' has left.',
-                    ],
-                    timestamp,
-                );
-                break;
-            case 'MARK':
-                if (!team) {
-                    break;
-                }
-                if (!team.hasMarked(row, col)) {
-                    newRoom.board[row][col].completedTeams.push(team.id);
-                    newRoom.board[row][col].completedTeams.sort((a, b) =>
-                        a.localeCompare(b),
-                    );
-                    team.mark(row, col);
-                    newRoom.sendCellUpdate(row, col);
-                    newRoom.sendChat(
-                        [
-                            { contents: actor, color: team.color },
-                            ` marked ${newRoom.board[row][col].goal.goal} (${row},${col})`,
-                        ],
-                        timestamp,
-                    );
-                }
-                break;
-            case 'UNMARK':
-                if (!team) {
-                    break;
-                }
-                if (team.hasMarked(row, col)) {
-                    newRoom.board[row][col].completedTeams = newRoom.board[row][
-                        col
-                    ].completedTeams.filter((teamId) => teamId !== team.id);
-                    team.unmark(row, col);
-                    newRoom.sendCellUpdate(row, col);
-                    newRoom.sendChat(
-                        [
-                            { contents: actor, color: team.color },
-                            ` unmarked ${newRoom.board[row][col].goal.goal} (${row},${col})`,
-                        ],
-                        timestamp,
-                    );
-                }
-                break;
-            case 'CHAT':
-                newRoom.sendChat(`${nickname}: ${message}`, timestamp);
-                break;
-            case 'CHANGECOLOR':
-                if (team) {
-                    team.color = newColor;
-                }
-                newRoom.sendChat(
-                    [
-                        { contents: actor, color: oldColor },
-                        ' has changed their color to ',
-                        { contents: newColor, color: newColor },
-                    ],
-                    timestamp,
-                );
-                break;
-        }
-    });
+    restoreRoomHistory(newRoom, dbRoom.history);
 
     allRooms.set(slug, newRoom);
 
@@ -535,6 +447,112 @@ async function getOrLoadRoom(slug: string): Promise<Room | null> {
     return newRoom;
 }
 
+export function restoreRoomHistory(room: Room, history: RoomAction[]) {
+    const activeBoardStart = history.findLastIndex(
+        ({ action }) => action === 'NEWCARD',
+    );
+    history.forEach((action, index) => {
+        const {
+            nickname,
+            newColor,
+            oldColor,
+            row,
+            col,
+            message,
+            player: playerId,
+            team: teamId,
+        } = action.payload as {
+            nickname: string;
+            newColor: string;
+            oldColor: string;
+            row: number;
+            col: number;
+            message: string;
+            player?: string;
+            team?: string | null;
+        };
+        const { timestamp } = action;
+        const sendLegacyAnnouncement = (segments: ChatMessage) => {
+            const startedAt = room.raceHandler.getStartTime();
+            const elapsed = startedAt
+                ? DateTime.fromJSDate(timestamp)
+                      .diff(DateTime.fromISO(startedAt))
+                      .toMillis()
+                : 0;
+            const prefix = Duration.fromMillis(Math.max(0, elapsed)).toFormat(
+                'h:mm:ss',
+            );
+            room.chatHistory.push([`[${prefix}] `, ...segments]);
+        };
+
+        const player = playerId ? room.getPlayerById(playerId) : undefined;
+        const recordedTeamId = teamId === undefined ? player?.teamId : teamId;
+        const team = recordedTeamId
+            ? room.teams.get(recordedTeamId)
+            : undefined;
+        const actor = player ? player.getDisplayName() : nickname;
+
+        switch (action.action) {
+            case 'JOIN':
+                sendLegacyAnnouncement([
+                    { contents: nickname, color: team?.color ?? 'white' },
+                    ' has joined.',
+                ]);
+                break;
+            case 'LEAVE':
+                sendLegacyAnnouncement([
+                    { contents: nickname, color: team?.color ?? 'white' },
+                    ' has left.',
+                ]);
+                break;
+            case 'MARK':
+            case 'UNMARK': {
+                if (index < activeBoardStart || !team) break;
+                const cell = room.board[row]?.[col];
+                if (!cell) break;
+
+                if (action.action === 'MARK' && !team.hasMarked(row, col)) {
+                    cell.completedTeams.push(team.id);
+                    cell.completedTeams.sort((a, b) => a.localeCompare(b));
+                    team.mark(row, col);
+                    sendLegacyAnnouncement([
+                        { contents: actor, color: team.color },
+                        ` marked ${cell.goal.goal} (${row},${col})`,
+                    ]);
+                } else if (
+                    action.action === 'UNMARK' &&
+                    team.hasMarked(row, col)
+                ) {
+                    cell.completedTeams = cell.completedTeams.filter(
+                        (completedTeamId) => completedTeamId !== team.id,
+                    );
+                    team.unmark(row, col);
+                    sendLegacyAnnouncement([
+                        { contents: actor, color: team.color },
+                        ` unmarked ${cell.goal.goal} (${row},${col})`,
+                    ]);
+                }
+                break;
+            }
+            case 'CHAT':
+                sendLegacyAnnouncement([`${nickname}: ${message}`]);
+                break;
+            case 'CHANGECOLOR':
+                if (team) {
+                    team.color = newColor;
+                }
+                sendLegacyAnnouncement([
+                    { contents: actor, color: oldColor },
+                    ' has changed their color to ',
+                    { contents: newColor, color: newColor },
+                ]);
+                break;
+            case 'NEWCARD':
+                break;
+        }
+    });
+}
+
 rooms.get('/:slug', async (req, res) => {
     const { slug } = req.params;
     const room = await getOrLoadRoom(slug);
@@ -544,7 +562,7 @@ rooms.get('/:slug', async (req, res) => {
         return;
     }
 
-    const roomData: RoomData = room.getRoomData();
+    const roomData: RoomData = room.roomData;
 
     const userKey = req.session.user ?? req.session.id;
     const perms = await room.canAutoAuthenticate(userKey, !req.session.user);

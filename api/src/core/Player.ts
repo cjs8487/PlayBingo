@@ -1,15 +1,13 @@
 import {
     Cell,
-    ChatMessage,
     HiddenCell,
     Player as PlayerClientData,
     RevealedCell,
     ServerMessage,
 } from '@playbingo/types';
-import { OPEN } from 'ws';
 import { RoomTokenPayload } from '../auth/RoomAuth';
-import { PlayBingoSocketLike } from './PlayBingoSocket';
-import Room from './Room';
+import Connection from './connection/Connection';
+import Room, { RoomEvents } from './Room';
 
 /**
  * Represents a player connected to a room. While largely just a data class, this
@@ -42,7 +40,7 @@ export default class Player {
 
     /** Open connections for the player, mapped by the id in the auth token that
      * is authorized for the connection */
-    connections: Map<string, PlayBingoSocketLike>;
+    connections: Map<string, Connection>;
 
     private unsubscribeFromRoom?: () => void;
 
@@ -66,7 +64,7 @@ export default class Player {
         this.boardHidden = room.hideCard;
         this.userId = userId;
 
-        this.connections = new Map<string, PlayBingoSocketLike>();
+        this.connections = new Map<string, Connection>();
     }
 
     /**
@@ -103,7 +101,7 @@ export default class Player {
      * @param id The auth token UUID for the connection
      * @param socket The socket the connection communicates over
      */
-    addConnection(id: string, socket: PlayBingoSocketLike) {
+    addConnection(id: string, socket: Connection) {
         if (!this.hasConnections()) {
             this.subscribeToRoom();
         }
@@ -128,7 +126,7 @@ export default class Player {
      * @param ws The websocket that closed
      * @returns true if this player owned the socket and it was cleaned up
      */
-    handleSocketClose(ws: PlayBingoSocketLike) {
+    handleSocketClose(ws: Connection) {
         let socketKey;
         this.connections.forEach((socket, id) => {
             if (socket === ws) {
@@ -147,16 +145,32 @@ export default class Player {
 
     private subscribeToRoom() {
         const room = this.room;
-        const onCellUpdate = (cell: Cell, row: number, col: number) => {
+        const onCellUpdate = (
+            cell: Cell,
+            row: number,
+            col: number,
+            timestamp: Date,
+        ) => {
             if (!this.boardHidden) {
                 this.sendMessage({
-                    action: 'cellUpdate',
+                    action: 'board:cellUpdate',
+                    timestamp: timestamp.toISOString(),
                     row,
                     col,
                     cell,
                     players: room.getPlayerData(),
                 });
             }
+        };
+        const onGoalChange: RoomEvents['board:goalMarked'] = (
+            cell,
+            row,
+            col,
+            _player,
+            _team,
+            timestamp,
+        ) => {
+            onCellUpdate(cell, row, col, timestamp);
         };
         const syncBoard = () => {
             this.sendMessage({
@@ -175,30 +189,36 @@ export default class Player {
         const onBoardRevealed = (revealedPlayer: Player) => {
             if (revealedPlayer === this) syncBoard();
         };
-        const onChatSent = (message: ChatMessage) => {
+        const sendRoomInfoUpdate = () => {
             this.sendMessage({
-                action: 'chat',
-                message,
-                players: room.getPlayerData(),
+                action: 'updateRoomData',
+                roomData: room.roomData,
             });
         };
-
-        room.on('board:goalMarked', onCellUpdate);
-        room.on('board:goalUnmarked', onCellUpdate);
+        room.on('board:goalMarked', onGoalChange);
+        room.on('board:goalUnmarked', onGoalChange);
         room.on('board:cellUpdate', onCellUpdate);
         room.on('board:regenerated', onBoardRegenerated);
         room.on('board:revealed', onBoardRevealed);
-        room.on('chatSent', onChatSent);
-        room.on('system:message', onChatSent);
+
+        // TODO: PROTOCOL V2 - implement discrete events for timer events
+        room.on('team:finished', sendRoomInfoUpdate);
+        room.on('team:unfinished', sendRoomInfoUpdate);
+        room.on('timer:started', sendRoomInfoUpdate);
+        room.on('timer:stopped', sendRoomInfoUpdate);
+        room.on('timer:reset', sendRoomInfoUpdate);
 
         this.unsubscribeFromRoom = () => {
-            room.off('board:goalMarked', onCellUpdate);
-            room.off('board:goalUnmarked', onCellUpdate);
+            room.off('board:goalMarked', onGoalChange);
+            room.off('board:goalUnmarked', onGoalChange);
             room.off('board:cellUpdate', onCellUpdate);
             room.off('board:regenerated', onBoardRegenerated);
             room.off('board:revealed', onBoardRevealed);
-            room.off('chatSent', onChatSent);
-            room.off('system:message', onChatSent);
+            room.off('team:finished', sendRoomInfoUpdate);
+            room.off('team:unfinished', sendRoomInfoUpdate);
+            room.off('timer:started', sendRoomInfoUpdate);
+            room.off('timer:stopped', sendRoomInfoUpdate);
+            room.off('timer:reset', sendRoomInfoUpdate);
         };
     }
 
@@ -226,7 +246,7 @@ export default class Player {
 
     sendMessage(message: ServerMessage) {
         let finalMessage: ServerMessage;
-        if (message.action === 'cellUpdate' && this.room.exploration) {
+        if (message.action === 'board:cellUpdate' && this.room.exploration) {
             if (!message.cell.revealed) {
                 // currently should never happen, indicates that the room itself
                 // handled obfuscation of the cell rather than the player
@@ -238,6 +258,7 @@ export default class Player {
             }
             finalMessage = {
                 action: 'syncBoard',
+                players: message.players,
                 board: {
                     hidden: false,
                     board: this.getBoardView(),
@@ -266,13 +287,11 @@ export default class Player {
             this.boardHidden = !!finalMessage.board.hidden;
         }
 
-        this.connections.forEach((socket) => {
-            if (socket.readyState === OPEN) {
-                socket.send({
-                    ...finalMessage,
-                    connectedPlayer: this.toClientData(),
-                });
-            }
+        this.connections.forEach((connection) => {
+            connection.send({
+                ...finalMessage,
+                connectedPlayer: this.toClientData(),
+            });
         });
     }
 

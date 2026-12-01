@@ -1,14 +1,16 @@
-import { RoomAction } from '@playbingo/types';
+import { JoinAction, RoomAction, ServerMessage } from '@playbingo/types';
 import { WebSocketServer } from 'ws';
 import {
     createRoomToken,
+    RoomTokenPayload,
     hasPermission,
     verifyRoomToken,
 } from '../auth/RoomAuth';
 import { roomCleanupInterval } from '../Environment';
 import { logInfo, logWarn } from '../Logger';
 import Room from './Room';
-import PlayBingoSocket from './PlayBingoSocket';
+import Connection from './connection/Connection';
+import PlayBingoSocket from './connection/PlayBingoSocket';
 
 export const roomWebSocketServer: WebSocketServer = new WebSocketServer({
     noServer: true,
@@ -25,16 +27,55 @@ const cleanupInterval = setInterval(() => {
     });
 }, roomCleanupInterval);
 
+export function joinRoom(
+    room: Room,
+    action: JoinAction,
+    auth: RoomTokenPayload,
+    connection: Connection,
+): Extract<ServerMessage, { action: 'connected' | 'unauthorized' }> {
+    const joined = room.handleJoin(action, auth);
+    if (!joined) return { action: 'unauthorized' };
+
+    const { player, newPlayer } = joined;
+    player.addConnection(auth.uuid, connection);
+    room.playerConnected(player, newPlayer);
+
+    return {
+        action: 'connected',
+        board: {
+            width: room.boardWidth,
+            height: room.boardHeight,
+            ...(player.boardHidden
+                ? { hidden: true }
+                : {
+                      hidden: false,
+                      board: room.exploration
+                          ? player.getBoardView()
+                          : room.board,
+                  }),
+        },
+        connectedPlayer: player.toClientData(),
+        roomData: room.roomData,
+        players: room.getPlayerData(),
+    };
+}
+
 roomWebSocketServer.on('connection', (socket, req) => {
-    const ws = new PlayBingoSocket(socket);
     if (!req.url) {
-        ws.send({ action: 'unauthorized' });
-        ws.close();
+        socket.close(4000, 'Bad Request');
         return;
     }
     const segments = req.url.split('/');
     segments.shift(); // remove leading empty segment
     const [, slug] = segments;
+
+    const room = allRooms.get(slug);
+    if (!room) {
+        socket.close(4001, 'Unknown room');
+        return;
+    }
+
+    const ws = new PlayBingoSocket(room, socket);
 
     // create timeout for uninitialized connections
     const timeout = setTimeout(() => {
@@ -61,13 +102,12 @@ roomWebSocketServer.on('connection', (socket, req) => {
             ws.send({ action: 'unauthorized' });
             return;
         }
-        const room = allRooms.get(payload.roomSlug);
-        if (!room) {
+        if (allRooms.get(payload.roomSlug) !== room) {
             ws.send({ action: 'unauthorized' });
             return;
         }
         if (action.action === 'join') {
-            const result = room.handleJoin(action, payload, ws);
+            const result = joinRoom(room, action, payload, ws);
             ws.send(result);
             if (result.action !== 'connected') return;
             clearTimeout(timeout);
@@ -123,7 +163,9 @@ roomWebSocketServer.on('connection', (socket, req) => {
                 }
                 break;
             case 'newCard':
-                room.handleNewCard(action);
+                room.handleNewCard(action).catch((error) => {
+                    room.logError(`Failed to generate a new card - ${error}`);
+                });
                 break;
             case 'revealCard':
                 room.handleRevealCard(payload);
@@ -172,12 +214,7 @@ roomWebSocketServer.on('connection', (socket, req) => {
         logInfo(
             `[ws] Socket connection closed - ${code} - ${reason.toString()}`,
         );
-        let found = false;
-        allRooms.forEach((room) => {
-            if (found) return;
-            found = room.handleSocketClose(ws);
-        });
-        if (!found) {
+        if (!room.handleSocketClose(ws)) {
             logWarn(
                 'Received a close frame for a websocket connection, but there was no matching socket associated with a room',
             );
