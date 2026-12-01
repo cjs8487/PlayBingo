@@ -22,10 +22,66 @@ import {
 import { Game } from '@playbingo/types';
 import { Form, Formik } from 'formik';
 import Image from 'next/image';
-import { useContext } from 'react';
-import { useAsync } from 'react-use';
+import { useContext, useEffect, useState } from 'react';
+import { useAsync, useCopyToClipboard } from 'react-use';
 import { RoomContext } from '../../context/RoomContext';
+import { alertError } from '../../lib/Utils';
 import FormikTextField from '../input/FormikTextField';
+
+function RoomPassword({ slug }: { slug: string }) {
+    const [password, setPassword] = useState<string>();
+    const [copyState, copyToClipboard] = useCopyToClipboard();
+
+    useEffect(() => {
+        if (copyState.error || !copyState.noUserInteraction) {
+            alertError('Unable to copy the room password.');
+        }
+    }, [copyState]);
+
+    if (password === undefined) {
+        return (
+            <Button
+                sx={{ alignSelf: 'flex-start' }}
+                onClick={async () => {
+                    try {
+                        const response = await fetch(
+                            `/api/rooms/${encodeURIComponent(slug)}/password`,
+                        );
+                        if (!response.ok) {
+                            throw new Error();
+                        }
+                        const { password }: { password: string } =
+                            await response.json();
+                        setPassword(password);
+                    } catch {
+                        alertError('Unable to load the room password.');
+                    }
+                }}
+            >
+                Show Room Password
+            </Button>
+        );
+    }
+
+    return (
+        <Box sx={{ mb: 1 }}>
+            <Typography sx={{ overflowWrap: 'anywhere' }}>
+                {password ? (
+                    <>
+                        Room password: <code>{password}</code>
+                    </>
+                ) : (
+                    'This room has no password.'
+                )}
+            </Typography>
+            {password && (
+                <Button onClick={() => copyToClipboard(password)}>
+                    Copy Password
+                </Button>
+            )}
+        </Box>
+    );
+}
 
 interface RoomControlDialogProps {
     show: boolean;
@@ -87,6 +143,9 @@ export default function RoomControlDialog({
                         }}
                     >
                         <Typography variant="h6">Monitor Actions</Typography>
+                        {show && roomData && (
+                            <RoomPassword slug={roomData.slug} />
+                        )}
                         <Typography sx={{ mb: 0.5 }}>Timing Method</Typography>
                         <ToggleButtonGroup
                             value={roomData?.raceHandler}
