@@ -1,5 +1,11 @@
 'use client';
-import { ArrowDropDown, Close, Refresh } from '@mui/icons-material';
+import {
+    ArrowDropDown,
+    Close,
+    HideImage,
+    Image as ImageIcon,
+    Refresh,
+} from '@mui/icons-material';
 import {
     Box,
     Button,
@@ -14,15 +20,14 @@ import {
     TextField,
     Typography,
 } from '@mui/material';
-import { BoardSizeOptions } from '@playbingo/shared';
-import { Game, Goal, Variant } from '@playbingo/types';
-import { ReactNode, useCallback, useState } from 'react';
-import AutoSizer from 'react-virtualized-auto-sizer';
-import RoomCreateForm from '../../../../../components/RoomCreateForm';
-import TextFit from '../../../../../components/TextFit';
-import { alertError, getMediaForWorkflow } from '../../../../../lib/Utils';
+import type { BoardSizeOptions } from '@playbingo/shared';
+import type { Game, Goal, Variant } from '@playbingo/types';
 import Image from 'next/image';
-import { Image as ImageIcon, HideImage } from '@mui/icons-material';
+import { useCallback, useId, useState } from 'react';
+import AutoSizer from 'react-virtualized-auto-sizer';
+import TextFit from '@/components/TextFit';
+import { alertError, getMediaForWorkflow } from '@/lib/Utils';
+import { defaultBoardSize, getBoardSizes } from './BoardSizes';
 
 interface SampleBoardDisplayProps {
     gameName: string;
@@ -341,27 +346,22 @@ interface Props {
     game: Game;
     variants: Variant[];
 }
-export default function SidebarButtons({ game, variants }: Props) {
+
+export default function SampleBoardButton({ game, variants }: Props) {
+    const buttonId = useId();
+    const menuId = useId();
+    const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null);
     const [showDialog, setShowDialog] = useState(false);
-    const [showSampleBoard, setShowSampleBoard] = useState(false);
-    const [dialogContent, setDialogContent] = useState<ReactNode>(null);
     const [sampleBoard, setSampleBoard] = useState<Goal[][]>([]);
     const [sampleSeed, setSampleSeed] = useState('');
-    const [sampleVariant, setSampleVariant] = useState<string | undefined>('');
+    const [sampleVariant, setSampleVariant] = useState<string>();
     const [sampleWidth, setSampleWidth] = useState(5);
     const [sampleHeight, setSampleHeight] = useState(5);
     const [sampleSizes, setSampleSizes] = useState<BoardSizeOptions>({
         sizes: [],
     });
     const [generating, setGenerating] = useState(false);
-    const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
-    const open = Boolean(anchorEl);
-
     const { slug, name: gameName } = game;
-
-    const handleClose = () => {
-        setAnchorEl(null);
-    };
 
     const generateSampleBoard = useCallback(
         async (variantId?: string, boardSize?: number) => {
@@ -395,7 +395,6 @@ export default function SidebarButtons({ game, variants }: Props) {
                 setSampleVariant(variantId);
                 setSampleWidth(width);
                 setSampleHeight(height);
-                handleClose();
                 return true;
             } catch (error) {
                 alertError(
@@ -411,30 +410,11 @@ export default function SidebarButtons({ game, variants }: Props) {
         [slug],
     );
 
-    const showRoomDialog = useCallback(() => {
-        setDialogContent(
-            <>
-                <DialogTitle>Create a Room</DialogTitle>
-                <DialogContent>
-                    <RoomCreateForm game={slug} />
-                </DialogContent>
-            </>,
-        );
-        setShowSampleBoard(false);
-        setShowDialog(true);
-    }, [slug]);
-
     const openSampleBoard = useCallback(
         async (variant?: string) => {
             let options: BoardSizeOptions;
             try {
-                const query = new URLSearchParams();
-                if (variant) query.set('variant', variant);
-                const response = await fetch(
-                    `/api/games/${encodeURIComponent(slug)}/boardSizes?${query}`,
-                );
-                if (!response.ok) throw new Error(await response.text());
-                options = await response.json();
+                options = await getBoardSizes(slug, variant);
             } catch (error) {
                 alertError(
                     error instanceof Error
@@ -444,106 +424,93 @@ export default function SidebarButtons({ game, variants }: Props) {
                 return;
             }
             setSampleSizes(options);
-            const size = options.sizes.includes(5) ? 5 : options.sizes[0];
             const success = await generateSampleBoard(
                 variant,
-                options.customLayout ? undefined : size,
+                options.customLayout ? undefined : defaultBoardSize(options),
             );
             if (success) {
-                setShowSampleBoard(true);
                 setShowDialog(true);
             }
         },
         [generateSampleBoard, slug],
     );
 
-    const handleSampleBoardButton = useCallback(
-        (event: React.MouseEvent<HTMLButtonElement>) => {
-            if (variants.length > 0) {
-                setAnchorEl(event.currentTarget);
-            } else {
-                openSampleBoard();
-            }
-        },
-        [openSampleBoard, variants],
-    );
+    function selectVariant(variant?: string) {
+        setAnchorEl(null);
+        void openSampleBoard(variant);
+    }
 
-    const variantName = variants.find((v) => v.id === sampleVariant)?.name;
+    const menuOpen = Boolean(anchorEl);
+    const hasVariants = variants.length > 0;
+    const variantName = variants.find(
+        (variant) => variant.id === sampleVariant,
+    )?.name;
 
     return (
         <>
             <Button
                 variant="outlined"
-                sx={{ width: '100%', px: 0 }}
-                onClick={showRoomDialog}
-            >
-                Create Room
-            </Button>
-            <Button
-                variant="outlined"
                 sx={{ width: '100%' }}
-                onClick={handleSampleBoardButton}
+                onClick={(event) => {
+                    if (hasVariants) {
+                        setAnchorEl(event.currentTarget);
+                    } else {
+                        void openSampleBoard();
+                    }
+                }}
                 disabled={generating}
-                endIcon={variants.length > 0 ? <ArrowDropDown /> : null}
-                id="sample-board-button"
-                aria-controls={open ? 'sample-board-menu' : undefined}
-                aria-haspopup={variants.length > 0 ? 'true' : undefined}
-                aria-expanded={open ? 'true' : undefined}
+                endIcon={hasVariants ? <ArrowDropDown /> : null}
+                id={buttonId}
+                aria-controls={menuOpen ? menuId : undefined}
+                aria-haspopup={hasVariants ? 'menu' : undefined}
+                aria-expanded={hasVariants ? menuOpen : undefined}
             >
                 Sample Board
             </Button>
-            <Menu
-                id="sample-board-menu"
-                anchorEl={anchorEl}
-                open={open}
-                onClose={handleClose}
-                slotProps={{
-                    list: {
-                        'aria-labelledby': 'sample-board-button',
-                    },
-                }}
-            >
-                <MenuItem onClick={() => openSampleBoard()}>Normal</MenuItem>
-                {variants.map((variant) => (
-                    <MenuItem
-                        key={variant.id}
-                        onClick={() => openSampleBoard(variant.id)}
-                    >
-                        {variant.name}
-                    </MenuItem>
-                ))}
-            </Menu>
+            {hasVariants && (
+                <Menu
+                    id={menuId}
+                    anchorEl={anchorEl}
+                    open={menuOpen}
+                    onClose={() => setAnchorEl(null)}
+                    slotProps={{ list: { 'aria-labelledby': buttonId } }}
+                >
+                    <MenuItem onClick={() => selectVariant()}>Normal</MenuItem>
+                    {variants.map((variant) => (
+                        <MenuItem
+                            key={variant.id}
+                            onClick={() => selectVariant(variant.id)}
+                        >
+                            {variant.name}
+                        </MenuItem>
+                    ))}
+                </Menu>
+            )}
             <Dialog
                 open={showDialog}
                 onClose={() => setShowDialog(false)}
-                fullScreen={showSampleBoard}
+                fullScreen
             >
-                {showSampleBoard ? (
-                    <SampleBoardDisplay
-                        gameName={gameName}
-                        board={sampleBoard}
-                        boardCols={sampleWidth}
-                        boardRows={sampleHeight}
-                        close={() => setShowDialog(false)}
-                        regenerate={() =>
-                            generateSampleBoard(
-                                sampleVariant,
-                                sampleSizes.customLayout
-                                    ? undefined
-                                    : sampleWidth,
-                            )
-                        }
-                        sizeOptions={sampleSizes}
-                        changeSize={(size) =>
-                            generateSampleBoard(sampleVariant, size)
-                        }
-                        generating={generating}
-                        seed={sampleSeed}
-                        variant={variantName}
-                    />
-                ) : (
-                    dialogContent
-                )}
+                <SampleBoardDisplay
+                    gameName={gameName}
+                    board={sampleBoard}
+                    boardCols={sampleWidth}
+                    boardRows={sampleHeight}
+                    close={() => setShowDialog(false)}
+                    regenerate={() =>
+                        generateSampleBoard(
+                            sampleVariant,
+                            sampleSizes.customLayout ? undefined : sampleWidth,
+                        )
+                    }
+                    sizeOptions={sampleSizes}
+                    changeSize={(size) =>
+                        generateSampleBoard(sampleVariant, size)
+                    }
+                    generating={generating}
+                    seed={sampleSeed}
+                    variant={variantName}
+                />
             </Dialog>
         </>
     );
