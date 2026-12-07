@@ -3,6 +3,11 @@ import { GeneratorGoal } from '../core/generation/GeneratorCore';
 import { chunk } from './Array';
 import { BingoMode } from '@prisma/client';
 
+/** Wrap an explicit seed to the signed 32-bit range used by the database. */
+export const normalizeBoardSeed = (
+    seed: number = Math.ceil(999999 * Math.random()),
+): number => seed | 0;
+
 export const listToBoard = (
     list: GeneratorGoal[],
     length: number,

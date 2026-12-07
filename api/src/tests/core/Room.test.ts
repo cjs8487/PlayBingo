@@ -16,7 +16,7 @@ import LocalTimer from '../../core/integration/races/LocalTimer';
 import Player from '../../core/Player';
 import Room from '../../core/Room';
 import { joinRoom } from '../../core/RoomServer';
-import { createUpdatePlayer } from '../../database/Rooms';
+import { createRoomEvent } from '../../database/Rooms';
 
 jest.mock('../../database/Rooms');
 
@@ -39,17 +39,21 @@ mockUnmarkAction.payload = {
     col: 2,
 };
 
-const mockTokenPayload = mockDeep<RoomTokenPayload>();
-mockTokenPayload.playerId = 'test';
-mockTokenPayload.isSpectating = false;
-const mockTokenPayload2 = mockDeep<RoomTokenPayload>();
-mockTokenPayload2.playerId = 'test';
-const mockTokenPayloadPlayer2 = mockDeep<RoomTokenPayload>();
-mockTokenPayloadPlayer2.playerId = 'test2';
-mockTokenPayloadPlayer2.isSpectating = false;
-const mockTokenPayloadSpectator = mockDeep<RoomTokenPayload>();
-mockTokenPayloadSpectator.playerId = 'spectator';
-mockTokenPayloadSpectator.isSpectating = true;
+const tokenPayload = (
+    playerId: string,
+    uuid: string,
+    isSpectating = false,
+): RoomTokenPayload => ({
+    playerId,
+    uuid,
+    roomSlug: 'test, test',
+    isSpectating,
+    isMonitor: false,
+});
+const mockTokenPayload = tokenPayload('test', 'connection-1');
+const mockTokenPayload2 = tokenPayload('test', 'connection-2');
+const mockTokenPayloadPlayer2 = tokenPayload('test2', 'connection-3');
+const mockTokenPayloadSpectator = tokenPayload('spectator', 'spectator', true);
 const mockSocket = mockDeep<Connection>();
 const mockSocket2 = mockDeep<Connection>();
 
@@ -90,14 +94,8 @@ beforeEach(() => {
 
     mockReset(mockJoinAction);
     mockJoinAction.payload = { nickname: 'Test Player' };
-    mockReset(mockTokenPayload);
-    mockReset(mockTokenPayload2);
-    mockReset(mockTokenPayloadPlayer2);
     mockReset(mockSocket);
     mockReset(mockSocket2);
-    mockTokenPayload.uuid = 'connection-1';
-    mockTokenPayload2.uuid = 'connection-2';
-    mockTokenPayloadPlayer2.uuid = 'connection-3';
 });
 
 afterEach(async () => {
@@ -112,7 +110,7 @@ describe('handleJoin', () => {
         joinRoom(room, mockJoinAction, mockTokenPayload, mockSocket);
         expect(room.getPlayerById(mockTokenPayload.playerId)).toBeDefined();
         await flushRoomWrites();
-        expect(createUpdatePlayer).toHaveBeenCalled();
+        expect(createRoomEvent).toHaveBeenCalled();
         const player = room.getPlayerById(mockTokenPayload.playerId);
         expect(player).not.toBeNull();
         expect(player).not.toBeUndefined();
@@ -120,7 +118,10 @@ describe('handleJoin', () => {
         expect(team).not.toBeNull();
         expect(team).not.toBeUndefined();
         expect(player!.connections.size).toBe(1);
-        expect(emitSpy).toHaveBeenCalledWith('players:join', player, team);
+        expect(emitSpy).toHaveBeenCalledWith('players:join', {
+            player: player!.toSnapshot(),
+            team: team!.toSnapshot(),
+        });
     });
 
     it('Adds a new connection to an existing player', () => {
@@ -156,7 +157,13 @@ describe('handleJoin', () => {
                 .size,
         ).toBe(1);
         await flushRoomWrites();
-        expect(createUpdatePlayer).toHaveBeenCalledTimes(2);
+        expect(
+            jest
+                .mocked(createRoomEvent)
+                .mock.calls.filter(
+                    ([, change]) => change.event === 'players:join',
+                ),
+        ).toHaveLength(2);
     });
 
     it('Emits join events for new players', () => {
@@ -171,8 +178,20 @@ describe('handleJoin', () => {
         const player2 = room.getPlayerById(mockTokenPayloadPlayer2.playerId);
         const team2 = room.getTeamForPlayer(player2!.id);
         expect(onJoin).toHaveBeenCalledTimes(2);
-        expect(onJoin).toHaveBeenCalledWith(player1, team1, new Date());
-        expect(onJoin).toHaveBeenCalledWith(player2, team2, new Date());
+        expect(onJoin).toHaveBeenCalledWith(
+            {
+                player: player1!.toSnapshot(),
+                team: team1?.toSnapshot() ?? null,
+            },
+            new Date(),
+        );
+        expect(onJoin).toHaveBeenCalledWith(
+            {
+                player: player2!.toSnapshot(),
+                team: team2?.toSnapshot() ?? null,
+            },
+            new Date(),
+        );
     });
 
     it('Emits a join event for a new spectator', () => {
@@ -185,7 +204,10 @@ describe('handleJoin', () => {
         expect(player).not.toBeUndefined();
         const team = room.getTeamForPlayer(player!.id);
         expect(team).toBeUndefined();
-        expect(onJoin).toHaveBeenCalledWith(player, team, new Date());
+        expect(onJoin).toHaveBeenCalledWith(
+            { player: player!.toSnapshot(), team: team?.toSnapshot() ?? null },
+            new Date(),
+        );
     });
 
     it('Does not emit a join event when an existing player reconnects', () => {
@@ -201,13 +223,16 @@ describe('handleLeave', () => {
     it('Removes a player from the room if it is their last connection', () => {
         const player = new Player(room, 'test', 'Test Player', false);
         player.addConnection(mockTokenPayload.uuid, mockSocket);
-        room.createTeamForPlayer(player);
+        const team = room.createTeamForPlayer(player);
         expect(room.getPlayerById(mockTokenPayload.playerId)).toBeDefined();
         jest.spyOn(room, 'close').mockImplementation(() => {});
         room.handleLeave(mockLeaveAction, mockTokenPayload, 'test');
         expect(player.connections.size).toBe(0);
         expect(player.showInRoom()).toBe(false);
-        expect(emitSpy).toHaveBeenCalledWith('players:leave', player);
+        expect(emitSpy).toHaveBeenCalledWith('players:leave', {
+            player: player.toSnapshot(),
+            team: team.toSnapshot(),
+        });
     });
 
     it('Removes the connection from the player if it is not their last one', () => {
@@ -230,11 +255,10 @@ describe('handleChat', () => {
         const player = new Player(room, 'test', 'Test Player', false);
         room.createTeamForPlayer(player);
         room.handleChat(mockChatAction, mockTokenPayload);
-        expect(emitSpy).toHaveBeenCalledWith(
-            'chat:playerMessage',
-            player,
-            'test message',
-        );
+        expect(emitSpy).toHaveBeenCalledWith('chat:playerMessage', {
+            player: player.toSnapshot(),
+            message: 'test message',
+        });
     });
     // TODO: TEST UNAUTHORIZED
 });
@@ -267,14 +291,18 @@ describe('Board Control', () => {
             const team = room.getTeamForPlayer(mockTokenPayload.playerId)!;
             expect(completedTeams).toContain(team.id);
             const { row, col } = mockMarkAction.payload;
-            expect(emitSpy).toHaveBeenCalledWith(
-                'board:goalMarked',
-                room.board[row][col],
+            expect(emitSpy).toHaveBeenCalledWith('board:goalMarked', {
+                cell: room.board[row][col],
                 row,
                 col,
-                room.getPlayerById(mockTokenPayload.playerId),
-                team,
-            );
+                player: room
+                    .getPlayerById(mockTokenPayload.playerId)!
+                    .toSnapshot(),
+                team: team.toSnapshot(),
+
+                goalId: room.board[row][col].goal.id,
+                goalText: room.board[row][col].goal.goal,
+            });
             room.handleMark(mockMarkAction, mockTokenPayloadPlayer2);
             for (let i = 0; i < 5; i++) {
                 for (let j = 0; j < 5; j++) {
@@ -354,14 +382,15 @@ describe('Board Control', () => {
             const player = room.getPlayerById(mockTokenPayload.playerId)!;
             const team = room.getTeamForPlayer(player.id);
             const { row, col } = mockUnmarkAction.payload;
-            expect(emitSpy).toHaveBeenCalledWith(
-                'board:goalUnmarked',
-                room.board[row][col],
+            expect(emitSpy).toHaveBeenCalledWith('board:goalUnmarked', {
+                cell: room.board[row][col],
                 row,
                 col,
-                player,
-                team,
-            );
+                player: player.toSnapshot(),
+                team: team!.toSnapshot(),
+                goalId: room.board[row][col].goal.id,
+                goalText: room.board[row][col].goal.goal,
+            });
             expect(emitSpy.mock.calls[0][0]).toBe('board:goalUnmarked');
         });
 
@@ -395,14 +424,15 @@ describe('Board Control', () => {
 
             room.handleUnmark(mockUnmarkAction, mockTokenPayload);
 
-            expect(emitSpy).toHaveBeenCalledWith(
-                'board:goalUnmarked',
-                room.board[row][col],
+            expect(emitSpy).toHaveBeenCalledWith('board:goalUnmarked', {
+                cell: room.board[row][col],
                 row,
                 col,
-                player,
-                team,
-            );
+                player: player.toSnapshot(),
+                team: team!.toSnapshot(),
+                goalId: room.board[row][col].goal.id,
+                goalText: room.board[row][col].goal.goal,
+            });
         });
         // TODO: TEST UNAUTHORIZED
     });
@@ -429,13 +459,12 @@ describe('handleChangeColor', () => {
         expect(team).not.toBeUndefined();
 
         expect(team!.color).toBe('red');
-        expect(emitSpy).toHaveBeenCalledWith(
-            'team:colorChanged',
-            team,
-            player,
-            'red',
-            'blue',
-        );
+        expect(emitSpy).toHaveBeenCalledWith('team:colorChanged', {
+            team: team!.toSnapshot(),
+            player: player!.toSnapshot(),
+            newColor: 'red',
+            oldColor: 'blue',
+        });
     });
 
     it('Returns unauthorized for non-existent player', () => {
@@ -555,28 +584,106 @@ describe('readyPlayer and unreadyPlayer', () => {
 });
 
 describe('room state events', () => {
+    it('removes all listeners when the event name is omitted', () => {
+        room.on('timer:reset', jest.fn()).on('timer:continued', jest.fn());
+
+        expect(room.removeAllListeners()).toBe(room);
+        expect(room.eventNames()).toEqual([]);
+    });
+
+    it('uses native one-shot listeners with a timestamped room payload', () => {
+        const onNewListener = jest.fn();
+        const onRemoveListener = jest.fn();
+        const onReset = jest.fn();
+        room.on('removeListener', onRemoveListener);
+        room.on('newListener', onNewListener);
+
+        room.prependOnceListener('timer:reset', onReset).emit('timer:reset');
+        room.emit('timer:reset');
+
+        expect(onNewListener.mock.calls).toEqual([['timer:reset', onReset]]);
+        expect(onRemoveListener.mock.calls).toEqual([
+            ['timer:reset', expect.any(Function)],
+        ]);
+        expect(onReset.mock.calls).toEqual([[undefined, new Date()]]);
+    });
+
+    it('generates its own timestamp when called with an extra argument', () => {
+        const onStarted = jest.fn();
+        const payload = { startTime: new Date().toISOString() };
+        room.once('timer:started', onStarted);
+
+        Reflect.apply(room.emit, room, ['timer:started', payload, new Date(0)]);
+
+        expect(onStarted.mock.calls).toEqual([[payload, new Date()]]);
+    });
+
     it('emits timer events after the timer state changes', () => {
         const raceHandler = new LocalTimer(room);
         room.raceHandler = raceHandler;
+        const player = new Player(room, 'test', 'Test Player', false);
+        room.createTeamForPlayer(player);
+        player.addConnection(mockTokenPayload.uuid, mockSocket);
+        const onStarted = jest.fn();
+        const onReset = jest.fn();
+        const onPlayerUpdated = jest.fn();
+        room.on('timer:started', onStarted);
+        room.on('timer:reset', onReset);
+        room.on('player:finishTimeUpdated', onPlayerUpdated);
 
         room.handleStartTimer();
-        expect(emitSpy).toHaveBeenCalledWith(
-            'timer:started',
-            raceHandler.startedAt,
+        expect(emitSpy).toHaveBeenCalledWith('timer:started', {
+            startTime: raceHandler.startedAt,
+        });
+        expect(onStarted).toHaveBeenCalledWith(
+            { startTime: raceHandler.startedAt },
+            new Date(),
         );
         expect(room.roomData.startedAt).toBe(raceHandler.startedAt);
 
+        player.finishedAt = new Date().toISOString();
+        mockSocket.send.mockClear();
+        room.handleResetTimer();
         room.handleResetTimer();
         expect(emitSpy).toHaveBeenCalledWith('timer:reset');
+        expect(onReset.mock.calls).toEqual([[undefined, new Date()]]);
+        expect(onPlayerUpdated.mock.calls).toEqual([
+            [{ player: player.toSnapshot(), finishTime: null }, new Date()],
+        ]);
         expect(room.roomData.startedAt).toBeUndefined();
+        expect(player.finishedAt).toBeUndefined();
+        expect(mockSocket.send).toHaveBeenCalledTimes(1);
+        expect(mockSocket.send).toHaveBeenCalledWith(
+            expect.objectContaining({
+                action: 'updateRoomData',
+                connectedPlayer: expect.objectContaining({
+                    raceStatus: {
+                        connected: true,
+                        username: player.id,
+                        finishTime: undefined,
+                    },
+                }),
+            }),
+        );
     });
 
     it.each(['LINES', 'BLACKOUT', 'LOCKOUT'] as const)(
         'emits finish and unfinish events for %s',
         (mode) => {
             room.bingoMode = mode;
-            room.board = [[mockDeep<RevealedCell>()]];
-            room.board[0][0].completedTeams = [];
+            room.board = [
+                [
+                    {
+                        goal: {
+                            id: 'goal',
+                            goal: 'Test Goal',
+                            description: null,
+                        },
+                        completedTeams: [],
+                        revealed: true,
+                    },
+                ],
+            ];
             room.victoryMasks = [1n];
             room.boardWidth = 1;
             room.boardHeight = 1;
@@ -592,7 +699,19 @@ describe('room state events', () => {
             );
 
             expect(team.goalComplete).toBe(true);
-            expect(emitSpy).toHaveBeenCalledWith('team:finished', team);
+            if (mode === 'LINES') {
+                expect(emitSpy).toHaveBeenCalledWith(
+                    'team:goalProgressChanged',
+                    {
+                        team: team.toSnapshot(),
+                        oldProgress: 0,
+                        newProgress: 1,
+                    },
+                );
+            }
+            expect(emitSpy).toHaveBeenCalledWith('team:finished', {
+                team: team.toSnapshot(),
+            });
             expect(room.roomData.finishedAt).toBe(raceHandler.finishedAt);
 
             room.handleUnmark(
@@ -601,7 +720,9 @@ describe('room state events', () => {
             );
 
             expect(team.goalComplete).toBe(false);
-            expect(emitSpy).toHaveBeenCalledWith('team:unfinished', team);
+            expect(emitSpy).toHaveBeenCalledWith('team:unfinished', {
+                team: team.toSnapshot(),
+            });
         },
     );
 });

@@ -57,43 +57,56 @@ export default class LocalTimer implements RaceHandler {
     }
 
     resetTimer(): void {
+        const clockChanged =
+            this.startedAt !== undefined || this.finishedAt !== undefined;
         this.startedAt = undefined;
         this.finishedAt = undefined;
-        this.room.emit('timer:reset');
-        this.room.getAllPlayers().forEach((player) => {
-            player.finishedAt = undefined;
-            this.room.emit('player:updated', player);
+
+        const playersWithFinishTimes = this.room
+            .getAllPlayers()
+            .filter((player) => player.finishedAt !== undefined);
+        playersWithFinishTimes.forEach((player) => {
+            this.setPlayerFinishedAt(player, undefined);
         });
+        if (clockChanged || playersWithFinishTimes.length > 0) {
+            this.room.emit('timer:reset');
+        }
     }
 
     startTimer(): void {
-        const now = new Date();
-        const previous = this.startedAt;
-        if (previous || now.toISOString() === previous) {
-            return;
-        }
-        this.startedAt = now.toISOString();
+        if (this.startedAt) return;
+        this.startedAt = new Date().toISOString();
         this.room.revealCardForAllPlayers();
-        this.room.emit('timer:started', this.startedAt);
+        this.room.emit('timer:started', { startTime: this.startedAt });
+    }
+
+    private setPlayerFinishedAt(
+        player: Player,
+        finishedAt: string | undefined,
+    ) {
+        if (player.finishedAt === finishedAt) return;
+        player.finishedAt = finishedAt;
+        this.room.emit('player:finishTimeUpdated', {
+            player: player.toSnapshot(),
+            finishTime: finishedAt ?? null,
+        });
     }
 
     async playerFinished(player: Player): Promise<void> {
-        player.finishedAt = new Date().toISOString();
-        this.room.emit('player:updated', player);
+        this.setPlayerFinishedAt(player, new Date().toISOString());
     }
 
     async playerUnfinshed(player: Player): Promise<void> {
-        player.finishedAt = undefined;
-        this.room.emit('player:updated', player);
+        this.setPlayerFinishedAt(player, undefined);
     }
 
     async allPlayersFinished(): Promise<void> {
-        const now = new Date();
-        this.finishedAt = now.toISOString();
-        this.room.emit('timer:stopped', this.finishedAt);
+        this.finishedAt = new Date().toISOString();
+        this.room.emit('timer:stopped', { finishTime: this.finishedAt });
     }
 
     async allPlayersNotFinished(): Promise<void> {
+        if (this.finishedAt === undefined) return;
         this.finishedAt = undefined;
         this.room.emit('timer:continued');
     }

@@ -1,5 +1,4 @@
 import {
-    Cell,
     HiddenCell,
     Player as PlayerClientData,
     RevealedCell,
@@ -7,7 +6,16 @@ import {
 } from '@playbingo/types';
 import { RoomTokenPayload } from '../auth/RoomAuth';
 import Connection from './connection/Connection';
-import Room, { RoomEvents } from './Room';
+import Room from './Room';
+import type { RoomEventPayloads, RoomEvents } from './RoomEvents';
+
+export type PlayerSnapshot = {
+    readonly id: string;
+    readonly displayName: string;
+    readonly nickname: string;
+    readonly monitor: boolean;
+    readonly finishedAt?: string;
+};
 
 /**
  * Represents a player connected to a room. While largely just a data class, this
@@ -91,6 +99,17 @@ export default class Player {
             : this.nickname;
     }
 
+    /** Capture the player's identity and current display name. */
+    toSnapshot(): PlayerSnapshot {
+        return {
+            id: this.id,
+            displayName: this.getDisplayName(),
+            nickname: this.nickname,
+            monitor: this.monitor,
+            finishedAt: this.finishedAt,
+        };
+    }
+
     doesTokenMatch(token: RoomTokenPayload) {
         return token.userId === this.userId;
     }
@@ -146,9 +165,7 @@ export default class Player {
     private subscribeToRoom() {
         const room = this.room;
         const onCellUpdate = (
-            cell: Cell,
-            row: number,
-            col: number,
+            { cell, row, col }: RoomEventPayloads['board:cellUpdate'],
             timestamp: Date,
         ) => {
             if (!this.boardHidden) {
@@ -161,16 +178,6 @@ export default class Player {
                     players: room.getPlayerData(),
                 });
             }
-        };
-        const onGoalChange: RoomEvents['board:goalMarked'] = (
-            cell,
-            row,
-            col,
-            _player,
-            _team,
-            timestamp,
-        ) => {
-            onCellUpdate(cell, row, col, timestamp);
         };
         const syncBoard = () => {
             this.sendMessage({
@@ -186,8 +193,10 @@ export default class Player {
             });
         };
         const onBoardRegenerated = syncBoard;
-        const onBoardRevealed = (revealedPlayer: Player) => {
-            if (revealedPlayer === this) syncBoard();
+        const onBoardRevealed: RoomEvents['board:revealed'] = ({
+            player: { id },
+        }) => {
+            if (id === this.id) syncBoard();
         };
         const sendRoomInfoUpdate = () => {
             this.sendMessage({
@@ -195,8 +204,8 @@ export default class Player {
                 roomData: room.roomData,
             });
         };
-        room.on('board:goalMarked', onGoalChange);
-        room.on('board:goalUnmarked', onGoalChange);
+        room.on('board:goalMarked', onCellUpdate);
+        room.on('board:goalUnmarked', onCellUpdate);
         room.on('board:cellUpdate', onCellUpdate);
         room.on('board:regenerated', onBoardRegenerated);
         room.on('board:revealed', onBoardRevealed);
@@ -209,8 +218,8 @@ export default class Player {
         room.on('timer:reset', sendRoomInfoUpdate);
 
         this.unsubscribeFromRoom = () => {
-            room.off('board:goalMarked', onGoalChange);
-            room.off('board:goalUnmarked', onGoalChange);
+            room.off('board:goalMarked', onCellUpdate);
+            room.off('board:goalUnmarked', onCellUpdate);
             room.off('board:cellUpdate', onCellUpdate);
             room.off('board:regenerated', onBoardRegenerated);
             room.off('board:revealed', onBoardRevealed);

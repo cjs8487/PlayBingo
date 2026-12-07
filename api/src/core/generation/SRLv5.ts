@@ -99,6 +99,8 @@ export const generateSRLv5 = (
     }, []);
 
     const rng = prand.xoroshiro128plus(seed);
+    // The layout uses decimal digits, so interpret the seed bits as unsigned.
+    const layoutSeed = seed >>> 0;
 
     const bingoBoard: GeneratorGoal[] = [];
 
@@ -125,7 +127,7 @@ export const generateSRLv5 = (
         return synergy;
     }
     for (let i = 1; i <= 25; i++) {
-        const getDifficulty = difficulty(i, seed);
+        const getDifficulty = difficulty(i, layoutSeed);
         let RNG = prand.unsafeUniformIntDistribution(
             0,
             bingoList[getDifficulty].length,

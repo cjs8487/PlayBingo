@@ -17,14 +17,15 @@ export const mockFindToken = jest
     .mockResolvedValueOnce(revokedTokenPayload)
     .mockResolvedValue(mockValidTokenPayload);
 
-export const mockCreateRoomAction = jest
-    .spyOn(prisma.roomAction, 'create')
+export const mockCreateRoomEvent = jest
+    .spyOn(prisma.roomEvent, 'create')
     .mockResolvedValue({
         id: 'test',
-        action: 'JOIN',
+        event: 'players:join',
         timestamp: new Date(),
         payload: 'test',
         roomId: 'test',
+        sequence: 1n,
     });
 export const mockPlayerUpsert = jest
     .spyOn(prisma.player, 'upsert')

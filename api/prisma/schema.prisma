@@ -186,7 +186,7 @@ model Room {
   private          Boolean
   password         String?
   seed             Int?
-  history          RoomAction[]
+  history          RoomEvent[]
   game             Game?        @relation(fields: [gameId], references: [id])
   gameId           String?
   board            String[]
@@ -241,13 +241,17 @@ model Player {
   @@unique([key, roomId])
 }
 
-model RoomAction {
-  id        String         @id @unique @default(cuid())
-  room      Room           @relation(fields: [roomId], references: [id])
-  action    RoomActionType
+model RoomEvent {
+  id        String   @id @unique @default(cuid())
+  room      Room     @relation(fields: [roomId], references: [id])
+  event     String   @map("action")
   payload   Json
-  timestamp DateTime       @default(now())
+  timestamp DateTime @default(now())
   roomId    String
+  sequence  BigInt   @default(autoincrement())
+
+  @@index([roomId, sequence])
+  @@map("RoomAction")
 }
 
 model ApiToken {
@@ -257,16 +261,6 @@ model ApiToken {
   active    Boolean   @default(true)
   createdOn DateTime  @default(now())
   revokedOn DateTime?
-}
-
-enum RoomActionType {
-  JOIN
-  LEAVE
-  MARK
-  UNMARK
-  CHAT
-  CHANGECOLOR
-  NEWCARD
 }
 
 enum ConnectionService {

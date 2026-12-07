@@ -1,8 +1,9 @@
-import { BingoMode, RaceHandler, RoomActionType } from '@prisma/client';
-import { JsonObject } from '@prisma/client/runtime/library';
-import Player from '../core/Player';
-import Team from '../core/Team';
+import { BingoMode, Prisma } from '@prisma/client';
+import type Player from '../core/Player';
+import type { RoomEventName } from '../core/RoomEvents';
+import type { TeamSnapshot } from '../core/Team';
 import { prisma } from './Database';
+import type { RoomEventWrite } from './RoomEventPayload';
 
 export const createRoom = (
     slug: string,
@@ -41,218 +42,46 @@ export const createRoom = (
     });
 };
 
-const addRoomAction = (
-    room: string,
-    action: RoomActionType,
-    payload: JsonObject,
+export function createRoomEvent<Event extends RoomEventName>(
+    roomId: string,
+    change: RoomEventWrite<Event>,
     timestamp: Date,
-) => {
-    return prisma.roomAction.create({
-        data: {
-            room: { connect: { id: room } },
-            action,
-            payload,
-            timestamp,
-        },
-    });
-};
-
-export const addJoinAction = (
-    room: string,
-    player: string,
-    nickname: string,
-    team: string | undefined,
-    timestamp: Date,
-) =>
-    addRoomAction(
-        room,
-        RoomActionType.JOIN,
-        {
-            player,
-            nickname,
-            team: team ?? null,
-        },
+) {
+    const data: Prisma.RoomEventUncheckedCreateInput = {
+        roomId,
+        event: change.event,
+        payload: change.payload ?? {},
         timestamp,
-    );
+    };
+    return prisma.roomEvent.create({ data });
+}
 
-export const addLeaveAction = (
-    room: string,
-    player: string,
-    nickname: string,
-    team: string | undefined,
-    timestamp: Date,
-) =>
-    addRoomAction(
-        room,
-        RoomActionType.LEAVE,
-        {
-            player,
-            nickname,
-            team: team ?? null,
-        },
-        timestamp,
-    );
+export async function persistRoomOperations(
+    operations: Prisma.PrismaPromise<unknown>[],
+): Promise<void> {
+    await prisma.$transaction(operations);
+}
 
-export const addMarkAction = (
-    room: string,
-    player: string,
-    team: string,
-    row: number,
-    col: number,
-    timestamp: Date,
-) =>
-    addRoomAction(
-        room,
-        RoomActionType.MARK,
-        {
-            player,
-            team,
-            row,
-            col,
-        },
-        timestamp,
-    );
+export const updateRoom = (roomId: string, data: Prisma.RoomUpdateInput) =>
+    prisma.room.update({ where: { id: roomId }, data });
 
-export const addUnmarkAction = (
-    room: string,
-    player: string,
-    team: string,
-    row: number,
-    col: number,
-    timestamp: Date,
-) =>
-    addRoomAction(
-        room,
-        RoomActionType.UNMARK,
-        {
-            player,
-            team,
-            row,
-            col,
-        },
-        timestamp,
-    );
-
-export const addChatAction = (
-    room: string,
-    player: string,
-    nickname: string,
-    message: string,
-    timestamp: Date,
-) =>
-    addRoomAction(
-        room,
-        RoomActionType.CHAT,
-        {
-            player,
-            nickname,
-            message,
-        },
-        timestamp,
-    );
-
-export const addChangeColorAction = (
-    room: string,
-    player: string,
-    team: string,
-    teamName: string,
-    oldColor: string,
-    newColor: string,
-    timestamp: Date,
-) =>
-    addRoomAction(
-        room,
-        RoomActionType.CHANGECOLOR,
-        {
-            player,
-            team,
-            teamName,
-            oldColor,
-            newColor,
-        },
-        timestamp,
-    );
-
-export const setRoomBoard = async (
-    room: string,
-    board: string[],
-    boardWidth: number,
-    boardHeight: number,
-    timestamp: Date,
-) => {
-    await prisma.$transaction([
-        prisma.room.update({
-            where: { id: room },
-            data: { board, boardWidth, boardHeight },
-        }),
-        addRoomAction(room, RoomActionType.NEWCARD, {}, timestamp),
-    ]);
-};
-
-export const getFullRoomList = () => {
-    return prisma.room.findMany({ include: { game: true } });
-};
-
-export const getAllRooms = () => {
-    return prisma.room.findMany({ include: { history: true } });
-};
-
-export const getRoomFromSlug = (slug: string) => {
-    return prisma.room.findUnique({
-        where: { slug },
-        include: {
-            history: { orderBy: [{ timestamp: 'asc' }, { id: 'asc' }] },
-            game: true,
-            players: true,
-            teams: true,
-        },
-    });
-};
-
-export const connectRoomToRacetime = (slug: string, racetimeRoom: string) => {
-    return prisma.room.update({ where: { slug }, data: { racetimeRoom } });
-};
-
-export const disconnectRoomFromRacetime = (slug: string) => {
-    return prisma.room.update({
-        where: { slug },
-        data: { racetimeRoom: null },
-    });
-};
-
-export const createUpdatePlayer = async (room: string, player: Player) => {
+export const createUpdatePlayer = (room: string, player: Player) => {
+    const data = {
+        nickname: player.nickname,
+        userId: player.userId ?? null,
+        teamId: player.teamId ?? null,
+        spectator: !player.teamId,
+        monitor: player.monitor,
+        finishedAt: player.finishedAt ?? null,
+    };
     return prisma.player.upsert({
         where: { key_roomId: { key: player.id, roomId: room } },
-        create: {
-            key: player.id,
-            nickname: player.nickname,
-            room: { connect: { id: room } },
-            user: player.userId
-                ? { connect: { id: player.userId } }
-                : undefined,
-            team: player.teamId
-                ? { connect: { id: player.teamId } }
-                : undefined,
-            spectator: !player.teamId,
-            monitor: player.monitor,
-            finishedAt: player.finishedAt,
-        },
-        update: {
-            nickname: player.nickname,
-            user: player.userId
-                ? { connect: { id: player.userId } }
-                : { disconnect: true },
-            monitor: player.monitor,
-            team: player.teamId
-                ? { connect: { id: player.teamId } }
-                : { disconnect: true },
-            spectator: !player.teamId,
-            finishedAt: player.finishedAt ?? null,
-        },
+        create: { ...data, key: player.id, roomId: room },
+        update: data,
     });
 };
 
-export const createUpdateTeam = async (room: string, team: Team) => {
+export const createUpdateTeam = (room: string, team: TeamSnapshot) => {
     return prisma.team.upsert({
         where: { id_roomId: { id: team.id, roomId: room } },
         create: {
@@ -271,31 +100,36 @@ export const createUpdateTeam = async (room: string, team: Team) => {
     });
 };
 
-export const updateStartTime = async (room: string, startedAt: Date | null) => {
-    return prisma.room.update({
-        where: { id: room },
-        data: { startedAt },
-    });
-};
-export const updateFinishTime = async (
+export const setRoomBoard = (
     room: string,
-    finishedAt: Date | null,
-) => {
-    return prisma.room.update({
-        where: { id: room },
-        data: { finishedAt },
+    board: string[],
+    boardWidth: number,
+    boardHeight: number,
+    seed: number,
+) => updateRoom(room, { board, boardWidth, boardHeight, seed });
+
+export const clearTeamPlayerFinishes = (roomId: string) =>
+    prisma.player.updateMany({
+        where: { roomId, teamId: { not: null }, finishedAt: { not: null } },
+        data: { finishedAt: null },
     });
+
+export const getFullRoomList = () => {
+    return prisma.room.findMany({ include: { game: true } });
 };
 
-export const updateRaceHandler = async (
-    room: string,
-    raceHandler: RaceHandler,
-) => {
-    return prisma.room.update({
-        where: { id: room },
-        data: { raceHandler },
-    });
+export const getAllRooms = () => {
+    return prisma.room.findMany({ include: { history: true } });
 };
 
-export const updateTeamsEnabled = async (room: string, teamsEnabled: boolean) =>
-    prisma.room.update({ where: { id: room }, data: { teamsEnabled } });
+export const getRoomFromSlug = (slug: string) => {
+    return prisma.room.findUnique({
+        where: { slug },
+        include: {
+            history: { orderBy: { sequence: 'asc' } },
+            game: true,
+            players: true,
+            teams: true,
+        },
+    });
+};
