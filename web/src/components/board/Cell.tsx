@@ -424,6 +424,7 @@ export default function BoardCell({
                     ))}
                     {revealed && showCounters && (
                         <Box
+                            onMouseDown={(e) => e.stopPropagation()}
                             sx={{
                                 position: 'absolute',
                                 bottom: 0,
