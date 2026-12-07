@@ -6,11 +6,10 @@ import {
     MarkAction,
     NewCardAction,
     RevealedCell,
-    ServerMessage,
     UnmarkAction,
 } from '@playbingo/types';
 import { mockDeep, mockReset } from 'jest-mock-extended';
-import WebSocket from 'ws';
+import { PlayBingoSocketLike } from '../../core/PlayBingoSocket';
 import { RoomTokenPayload } from '../../auth/RoomAuth';
 import Player from '../../core/Player';
 import Room from '../../core/Room';
@@ -49,8 +48,8 @@ mockTokenPayloadPlayer2.isSpectating = false;
 const mockTokenPayloadSpectator = mockDeep<RoomTokenPayload>();
 mockTokenPayloadSpectator.playerId = 'spectator';
 mockTokenPayloadSpectator.isSpectating = true;
-const mockSocket = mockDeep<WebSocket>();
-const mockSocket2 = mockDeep<WebSocket>();
+const mockSocket = mockDeep<PlayBingoSocketLike>();
+const mockSocket2 = mockDeep<PlayBingoSocketLike>();
 
 let emitSpy: jest.SpyInstance;
 const flushRoomWrites = () =>
@@ -323,28 +322,31 @@ describe('Board Control', () => {
         });
 
         it('Sends a cell message update', () => {
-            const playerSendSpy = jest.spyOn(
-                room.getPlayerById(mockTokenPayload.playerId)!,
-                'sendMessage',
-            );
-            const player2SendSpy = jest.spyOn(
-                room.getPlayerById(mockTokenPayloadPlayer2.playerId)!,
-                'sendMessage',
-            );
             room.handleMark(mockMarkAction, mockTokenPayload);
-            const cellUpdateMessage: ServerMessage = {
-                action: 'cellUpdate',
-                row: mockMarkAction.payload.row,
-                col: mockMarkAction.payload.col,
-                cell: room.board[mockMarkAction.payload.row][
-                    mockMarkAction.payload.col
-                ],
-                players: room.getPlayerData(),
-            };
-            expect(playerSendSpy).toHaveBeenCalledWith(cellUpdateMessage);
-            expect(player2SendSpy).toHaveBeenCalledWith(cellUpdateMessage);
             expect(emitSpy).toHaveBeenCalledTimes(2);
             expect(emitSpy.mock.calls[0][0]).toBe('board:goalMarked');
+        });
+
+        it('Sends a cell update to connected players', () => {
+            const player = room.getPlayerById(mockTokenPayload.playerId)!;
+            const otherPlayer = room.getPlayerById(
+                mockTokenPayloadPlayer2.playerId,
+            )!;
+            const sendPlayer = jest.spyOn(player, 'sendMessage');
+            const sendOtherPlayer = jest.spyOn(otherPlayer, 'sendMessage');
+            const { row, col } = mockMarkAction.payload;
+
+            room.handleMark(mockMarkAction, mockTokenPayload);
+
+            const message = {
+                action: 'cellUpdate',
+                row,
+                col,
+                cell: room.board[row][col],
+                players: room.getPlayerData(),
+            };
+            expect(sendPlayer).toHaveBeenCalledWith(message);
+            expect(sendOtherPlayer).toHaveBeenCalledWith(message);
         });
 
         it('Sends a chat message', () => {
@@ -393,28 +395,31 @@ describe('Board Control', () => {
         });
 
         it('Sends a cell message update', () => {
-            const playerSendSpy = jest.spyOn(
-                room.getPlayerById(mockTokenPayload.playerId)!,
-                'sendMessage',
-            );
-            const player2SendSpy = jest.spyOn(
-                room.getPlayerById(mockTokenPayloadPlayer2.playerId)!,
-                'sendMessage',
-            );
             room.handleUnmark(mockUnmarkAction, mockTokenPayload);
-            const cellUpdateMessage: ServerMessage = {
-                action: 'cellUpdate',
-                row: mockMarkAction.payload.row,
-                col: mockMarkAction.payload.col,
-                cell: room.board[mockMarkAction.payload.row][
-                    mockMarkAction.payload.col
-                ],
-                players: room.getPlayerData(),
-            };
-            expect(playerSendSpy).toHaveBeenCalledWith(cellUpdateMessage);
-            expect(player2SendSpy).toHaveBeenCalledWith(cellUpdateMessage);
             expect(emitSpy).toHaveBeenCalledTimes(2);
             expect(emitSpy.mock.calls[0][0]).toBe('board:goalUnmarked');
+        });
+
+        it('Sends a cell update to connected players', () => {
+            const player = room.getPlayerById(mockTokenPayload.playerId)!;
+            const otherPlayer = room.getPlayerById(
+                mockTokenPayloadPlayer2.playerId,
+            )!;
+            const sendPlayer = jest.spyOn(player, 'sendMessage');
+            const sendOtherPlayer = jest.spyOn(otherPlayer, 'sendMessage');
+            const { row, col } = mockUnmarkAction.payload;
+
+            room.handleUnmark(mockUnmarkAction, mockTokenPayload);
+
+            const message = {
+                action: 'cellUpdate',
+                row,
+                col,
+                cell: room.board[row][col],
+                players: room.getPlayerData(),
+            };
+            expect(sendPlayer).toHaveBeenCalledWith(message);
+            expect(sendOtherPlayer).toHaveBeenCalledWith(message);
         });
 
         it('Sends a chat message', () => {
@@ -526,8 +531,7 @@ describe('handleNewCard', () => {
         room.handleNewCard(mockNewCardAction);
 
         expect(generateBoardSpy).toHaveBeenCalledWith({ mode: 'Random' });
-        expect(emitSpy).toHaveBeenCalledTimes(1);
-        expect(emitSpy.mock.calls[0][0]).toBe('board:regenerated');
+        expect(emitSpy).not.toHaveBeenCalled();
     });
 
     it('Generates new board with provided options', () => {
@@ -546,8 +550,7 @@ describe('handleNewCard', () => {
             mode: 'SRLv5',
             seed: 12345,
         });
-        expect(emitSpy).toHaveBeenCalledTimes(1);
-        expect(emitSpy.mock.calls[0][0]).toBe('board:regenerated');
+        expect(emitSpy).not.toHaveBeenCalled();
     });
 });
 
