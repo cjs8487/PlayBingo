@@ -19,10 +19,10 @@ import {
     Team as TeamData,
     UnmarkAction,
 } from '@playbingo/types';
-import { BingoMode, Category } from '@prisma/client';
-import EventEmitter from 'events';
-import { DateTime } from 'luxon';
+import { BingoMode } from '@prisma/client';
+import { EventEmitter, type EventEmitterEventMap } from 'node:events';
 import { randomUUID } from 'node:crypto';
+import prand from 'pure-rand';
 import { roomCleanupInactive } from '../Environment';
 import { logDebug, logError, logInfo, logWarn } from '../Logger';
 import {
@@ -31,18 +31,31 @@ import {
     RoomTokenPayload,
 } from '../auth/RoomAuth';
 import { isStaff } from '../database/Users';
-import { isModerator } from '../database/games/Games';
+import {
+    getDifficultyGroupCount,
+    getDifficultyVariant,
+    isModerator,
+    useTypedRandom,
+} from '../database/games/Games';
+import { getCategories } from '../database/games/GoalCategories';
+import { goalsForGameFull } from '../database/games/Goals';
 import { shuffle } from '../util/Array';
 import {
     computeLineMasks,
     getModeString,
     listToBoard,
+    normalizeBoardSeed,
     rowColToMask,
 } from '../util/RoomUtils';
-import { PlayBingoSocketLike } from './PlayBingoSocket';
 import Player from './Player';
+import type {
+    RoomEventArguments,
+    RoomEventEmitArguments,
+    RoomEventName,
+} from './RoomEvents';
 import { allRooms } from './RoomServer';
 import Team from './Team';
+import Connection from './connection/Connection';
 import { BoardGenerator } from './generation/BoardGenerator';
 import { GenerationFailedError } from './generation/GenerationFailedError';
 import {
@@ -84,70 +97,19 @@ export type BoardGenerationOptions =
     | BoardGenerationOptionsSRLv5
     | BoardGenerationOptionsDifficulty;
 
-export interface BoardGenerationInputs {
-    goals: GeneratorGoal[];
-    categories: Category[];
-    typedRandom?: boolean;
-    difficulty?: {
-        groups: number | null | undefined;
-        goalAmounts: number[] | undefined;
-    };
+export interface RacetimeCreationInputs {
+    category: string | null;
+    goal: string | null;
+    token?: string;
 }
 
-export interface RoomEvents {
-    'board:generationRequested': (
-        options: BoardGenerationOptions,
-        supply: (inputs: Promise<BoardGenerationInputs>) => void,
-    ) => void;
-    'player:membershipChanged': (player: Player, timestamp: Date) => void;
-    'team:renamed': (player: Player, team: Team, timestamp: Date) => void;
-    'race:playerChanged': (player: Player) => void;
-    'race:startChanged': (startedAt: string | null) => void;
-    'race:finishChanged': (finishedAt: string | null) => void;
-    'race:handlerChanged': (handler: ReturnType<RaceHandler['key']>) => void;
-    'room:teamsEnabledChanged': (enabled: boolean) => void;
-    'racetime:created': (url: string) => void;
-    'racetime:disconnected': () => void;
-    'room:closed': () => void;
-    'player:connected': (player: Player, timestamp: Date) => void;
-    'player:chat': (player: Player, message: string, timestamp: Date) => void;
-    'players:join': (player: Player, timestamp: Date) => void;
-    'players:leave': (player: Player, timestamp: Date) => void;
-    'player:colorChanged': (
-        player: Player,
-        newColor: string,
-        oldColor: string,
-        timestamp: Date,
-    ) => void;
-    'board:cellUpdate': (
-        cell: Cell,
-        row: number,
-        col: number,
-        timestamp: Date,
-    ) => void;
-    'board:goalMarked': (
-        cell: Cell,
-        row: number,
-        col: number,
-        player: Player,
-        timestamp: Date,
-    ) => void;
-    'board:goalUnmarked': (
-        cell: Cell,
-        row: number,
-        col: number,
-        player: Player,
-        timestamp: Date,
-    ) => void;
-    'board:regenerated': (
-        board: RevealedCell[][],
-        options: BoardGenerationOptions,
-        timestamp: Date,
-    ) => void;
-    'board:revealed': (player: Player, timestamp: Date) => void;
-    chatSent: (message: ChatMessage, timestamp: Date) => void;
-    'system:message': (message: ChatMessage, timestamp: Date) => void;
-}
+export type { RoomEvents } from './RoomEvents';
+
+type ListenerArguments = RoomEventArguments & EventEmitterEventMap;
+type ListenerName = keyof ListenerArguments;
+type RoomListener<Event extends ListenerName> = (
+    ...args: ListenerArguments[Event]
+) => void;
 
 /**
  * Represents a room in the PlayBingo service. A room is container for a single
@@ -220,6 +182,14 @@ export default class Room extends EventEmitter {
         this.password = password;
         this.slug = slug;
         this.chatHistory = [];
+        this.on('board:cellUpdate', () => {
+            this.checkWinConditions();
+        });
+        const onGoalChanged = () => {
+            this.checkWinConditions();
+        };
+        this.on('board:goalMarked', onGoalChanged);
+        this.on('board:goalUnmarked', onGoalChanged);
         this.id = id;
         this.bingoMode = bingoMode;
         this.lineCount = lineCount;
@@ -330,46 +300,87 @@ export default class Room extends EventEmitter {
     }
 
     //#region EventEmitter
-    on<Event extends keyof RoomEvents>(
+    override on<Event extends ListenerName>(
         event: Event,
-        listener: RoomEvents[Event],
+        listener: RoomListener<Event>,
     ): this {
         return super.on(event, listener);
     }
 
-    once<Event extends keyof RoomEvents>(
+    override once<Event extends ListenerName>(
         event: Event,
-        listener: RoomEvents[Event],
+        listener: RoomListener<Event>,
     ): this {
         return super.once(event, listener);
     }
 
-    off<Event extends keyof RoomEvents>(
+    override off<Event extends ListenerName>(
         event: Event,
-        listener: RoomEvents[Event],
+        listener: RoomListener<Event>,
     ): this {
         return super.off(event, listener);
     }
 
-    addListener<Event extends keyof RoomEvents>(
+    override addListener<Event extends ListenerName>(
         event: Event,
-        listener: RoomEvents[Event],
+        listener: RoomListener<Event>,
     ): this {
         return super.addListener(event, listener);
     }
 
-    removeListener<Event extends keyof RoomEvents>(
+    override prependListener<Event extends ListenerName>(
         event: Event,
-        listener: RoomEvents[Event],
+        listener: RoomListener<Event>,
+    ): this {
+        return super.prependListener(event, listener);
+    }
+
+    override prependOnceListener<Event extends ListenerName>(
+        event: Event,
+        listener: RoomListener<Event>,
+    ): this {
+        return super.prependOnceListener(event, listener);
+    }
+
+    override removeListener<Event extends ListenerName>(
+        event: Event,
+        listener: RoomListener<Event>,
     ): this {
         return super.removeListener(event, listener);
     }
 
-    emit<Event extends keyof RoomEvents>(
+    override removeAllListeners(...args: [event?: ListenerName]): this {
+        return super.removeAllListeners(...args);
+    }
+
+    override listeners<Event extends ListenerName>(
         event: Event,
-        ...args: Parameters<RoomEvents[Event]>
-    ): boolean {
-        return super.emit(event, ...args);
+    ): RoomListener<Event>[] {
+        return super.listeners(event);
+    }
+
+    override rawListeners<Event extends ListenerName>(
+        event: Event,
+    ): RoomListener<Event>[] {
+        return super.rawListeners(event);
+    }
+
+    override listenerCount<Event extends ListenerName>(
+        event: Event,
+        listener?: RoomListener<Event>,
+    ): number {
+        return super.listenerCount(event, listener);
+    }
+
+    override emit<Event extends RoomEventName>(
+        event: Event,
+        ...args: RoomEventEmitArguments<Event>
+    ): boolean;
+    override emit(event: string | symbol, ...args: unknown[]): boolean {
+        if (event === 'newListener' || event === 'removeListener') {
+            return super.emit(event, ...args);
+        }
+        return super.emit(event, args[0], new Date());
     }
     //#endregion
 
@@ -389,6 +400,10 @@ export default class Room extends EventEmitter {
         return Array.from(this.teams.values()).find((team) =>
             team.players.has(playerId),
         );
+    }
+
+    getTeam(teamId: string): Team | undefined {
+        return this.teams.get(teamId);
     }
 
     /** Creates a new single player team owned by the given player */
@@ -444,39 +459,39 @@ export default class Room extends EventEmitter {
         if (isSpectating === spectating) {
             return false;
         }
-        const timestamp = new Date();
         if (spectating) {
             const oldTeam = this.getTeamForPlayer(player.id);
+            const previousTeam = oldTeam?.toSnapshot() ?? null;
             this.removePlayerFromTeam(player, oldTeam);
             this.spectators.set(player.id, player);
-            this.sendChat(`${player.nickname} is now spectating`, timestamp);
+            this.emit('player:teamChanged', {
+                player: player.toSnapshot(),
+                newTeam: null,
+                oldTeam: previousTeam,
+            });
         } else {
             this.spectators.delete(player.id);
-            const team = this.createTeamForPlayer(player);
-            this.sendChat(
-                [
-                    { contents: player.nickname, color: team.color },
-                    this.teamsEnabled
-                        ? ` is now playing for ${team.name}.`
-                        : ' is now playing.',
-                ],
-                timestamp,
-            );
+            const newTeam = this.createTeamForPlayer(player);
+            const nextTeam = newTeam.toSnapshot();
+            this.emit('player:teamChanged', {
+                player: player.toSnapshot(),
+                newTeam: nextTeam,
+                oldTeam: null,
+            });
         }
-        this.emit('player:membershipChanged', player, timestamp);
+        this.markActive();
         player.syncBoard();
         return true;
     }
 
     deleteTeam(teamId: string) {
-        let team = this.teams.get(teamId);
+        const team = this.teams.get(teamId);
         if (!team) {
             return;
         }
-        this.sendTeamChat(team, `${team.name} has been disbanded.`, new Date());
         team.destroy();
-        team = undefined;
         this.teams.delete(teamId);
+        this.emit('team:disbanded', { team: team.toSnapshot() });
         // the team no longer exists, so clients can't resolve it from the cell
         let boardChanged = false;
         this.board.forEach((row) => {
@@ -517,17 +532,12 @@ export default class Room extends EventEmitter {
 
     async generateBoard(options: BoardGenerationOptions) {
         this.lastGenerationMode = options;
-        const { mode, seed } = options;
-        const inputs: Promise<BoardGenerationInputs>[] = [];
-        this.emit(
-            'board:generationRequested',
-            options,
-            (data: Promise<BoardGenerationInputs>) => inputs.push(data),
-        );
-        const [data] = await Promise.all(inputs);
-        if (!data)
-            throw new Error('No board generation input source is subscribed');
-        const { goals, categories } = data;
+        const { mode } = options;
+        const seed = normalizeBoardSeed(options.seed ?? undefined);
+        const [goals, categories] = await Promise.all([
+            goalsForGameFull(this.gameSlug),
+            getCategories(this.gameSlug),
+        ]);
         let goalList: GeneratorGoal[];
         const categoryMaxes: { [k: string]: number } = {};
         categories.forEach((cat) => {
@@ -544,7 +554,7 @@ export default class Room extends EventEmitter {
                 categories,
                 this.generatorSettings,
                 this.boardWidth,
-                options.seed,
+                seed,
             );
             if (
                 this.generatorSettings.boardLayout.mode === 'custom' &&
@@ -559,7 +569,7 @@ export default class Room extends EventEmitter {
                     generator,
                 );
             }
-            generator.reset(options.seed);
+            generator.reset(seed);
             generator.generateBoard();
             if (
                 generator.board.length !== this.boardHeight ||
@@ -570,7 +580,6 @@ export default class Room extends EventEmitter {
                     generator,
                 );
             }
-            this.seed = generator.seed;
             this.board = generator.board.map((row) =>
                 row.map((goal) => ({
                     goal: goal,
@@ -591,8 +600,11 @@ export default class Room extends EventEmitter {
                         goalList.shift();
                         break;
                     case BoardGenerationMode.DIFFICULTY:
-                        const numGroups = data.difficulty?.groups;
-                        const goalAmounts = data.difficulty?.goalAmounts;
+                        const [numGroups, variant] = await Promise.all([
+                            getDifficultyGroupCount(this.gameSlug),
+                            getDifficultyVariant(options.difficulty),
+                        ]);
+                        const goalAmounts = variant?.goalAmounts;
                         if (!numGroups || !goalAmounts) {
                             this.logError(
                                 'Invalid game configuration for difficulty variants',
@@ -629,8 +641,9 @@ export default class Room extends EventEmitter {
                             emptyGroupedGoals,
                         );
                         goalList = [];
+                        const rng = prand.xoroshiro128plus(seed);
                         groupedGoals.forEach((group, index) => {
-                            shuffle(group);
+                            shuffle(group, seed, rng);
                             const toAdd = group.splice(0, goalAmounts[index]);
                             goalList.push(...toAdd);
                         });
@@ -641,10 +654,10 @@ export default class Room extends EventEmitter {
                             );
                             throw new Error();
                         }
-                        shuffle(goalList, seed);
+                        shuffle(goalList, seed, rng);
                         break;
                     case BoardGenerationMode.RANDOM:
-                        if (data.typedRandom) {
+                        if (await useTypedRandom(this.gameSlug)) {
                             goalList = generateRandomTyped(goals, seed);
                             goalList.shift();
                         } else {
@@ -662,15 +675,21 @@ export default class Room extends EventEmitter {
             this.board = listToBoard(goalList, 5);
         }
 
+        this.seed = seed;
         // reset board aware state
         this.teams.forEach((team) => team.reset());
+        this.completed = false;
         this.raceHandler.resetTimer();
 
         this.getAllPlayers().forEach((player) => {
             player.boardHidden = this.hideCard;
         });
         this.markActive();
-        this.emit('board:regenerated', this.board, options, new Date());
+        this.emit('board:regenerated', {
+            board: this.board,
+            options: { ...options, seed },
+            seed,
+        });
     }
 
     getPlayerData(): { teams: TeamData[]; spectators: PlayerData[] } {
@@ -683,7 +702,7 @@ export default class Room extends EventEmitter {
         return { teams, spectators };
     }
 
-    getRoomData(): RoomData {
+    get roomData(): RoomData {
         return {
             game: this.game,
             slug: this.slug,
@@ -714,15 +733,8 @@ export default class Room extends EventEmitter {
     }
 
     //#region Handlers
-    handleJoin(
-        action: JoinAction,
-        auth: RoomTokenPayload,
-        socket: PlayBingoSocketLike,
-    ): ServerMessage {
+    handleJoin(action: JoinAction, auth: RoomTokenPayload) {
         let player = this.getPlayerById(auth.playerId);
-        let playerTeam = player?.teamId
-            ? this.teams.get(player.teamId)
-            : undefined;
         let newPlayer = false;
         if (!player && action.payload) {
             player = new Player(
@@ -736,57 +748,20 @@ export default class Room extends EventEmitter {
             if (auth.isSpectating) {
                 this.spectators.set(player.id, player);
             } else {
-                playerTeam = this.createTeamForPlayer(player);
+                this.createTeamForPlayer(player);
             }
             newPlayer = true;
         }
 
-        if (!player) {
-            return { action: 'unauthorized' };
-        }
+        return player ? { player, newPlayer } : undefined;
+    }
 
-        const timestamp = new Date();
+    playerConnected(player: Player, newPlayer: boolean) {
         if (newPlayer) {
-            this.emit('players:join', player, timestamp);
-            if (playerTeam) {
-                this.sendChat(
-                    [
-                        { contents: player.nickname, color: playerTeam.color },
-                        this.teamsEnabled
-                            ? ` has joined playing for ${playerTeam.name}.`
-                            : ' has joined.',
-                    ],
-                    timestamp,
-                );
-            } else {
-                this.sendChat(
-                    `${player.nickname} is now spectating`,
-                    timestamp,
-                );
-            }
+            const team = this.getTeamForPlayer(player.id)?.toSnapshot() ?? null;
+            this.emit('players:join', { player: player.toSnapshot(), team });
+            this.markActive();
         }
-
-        player.addConnection(auth.uuid, socket);
-        this.emit('player:connected', player, timestamp);
-        return {
-            action: 'connected',
-            board: {
-                width: this.boardWidth,
-                height: this.boardHeight,
-                ...(player.boardHidden
-                    ? { hidden: true }
-                    : {
-                          hidden: false,
-                          board: this.exploration
-                              ? player.getBoardView()
-                              : this.board,
-                      }),
-            },
-            chatHistory: this.chatHistory,
-            connectedPlayer: player.toClientData(),
-            roomData: this.getRoomData(),
-            players: this.getPlayerData(),
-        };
     }
 
     handleJoinTeam(
@@ -800,39 +775,34 @@ export default class Room extends EventEmitter {
         if (!player) {
             return { action: 'unauthorized' };
         }
-        const oldTeam = player.teamId
-            ? this.teams.get(player.teamId)
-            : undefined;
+        const oldTeam = this.getTeamForPlayer(player.id);
+        const previousTeam = oldTeam?.toSnapshot() ?? null;
+        const { teamId, teamName } = action.payload;
         let team: Team | undefined;
-        if (action.payload.teamId) {
-            team = this.teams.get(action.payload.teamId);
-        } else if (action.payload.teamId === null) {
-            // only create a new team if teamId was set specifically to null
+        if (teamId) {
+            team = this.getTeam(teamId);
+        } else if (teamId === null) {
+            // Only create a new team if explicitly requested.
             team = this.createTeamForPlayer(player);
         }
         if (!team) {
             return { action: 'unauthorized' };
         }
-        if (action.payload.teamName) {
-            team.name = action.payload.teamName;
+        const oldName = team.name;
+        if (teamName) {
+            team.name = teamName;
         }
         // Check if there was an old team
         if (oldTeam) {
             if (oldTeam.id !== team.id) {
                 this.removePlayerFromTeam(player, oldTeam);
-            } else if (action.payload.teamName) {
-                // player changed the team name
-                this.emit('team:renamed', player, team, new Date());
-                this.sendChat(
-                    [
-                        {
-                            contents: player.nickname,
-                            color: team.color,
-                        },
-                        ` changed their team name to ${team.getDisplayName()}`,
-                    ],
-                    new Date(),
-                );
+            } else if (teamName) {
+                this.markActive();
+                this.emit('team:renamed', {
+                    player: player.toSnapshot(),
+                    team: team.toSnapshot(),
+                    oldName,
+                });
                 return {
                     action: 'updatedTeam',
                     team: team.toClientData(),
@@ -842,17 +812,13 @@ export default class Room extends EventEmitter {
         this.spectators.delete(player.id);
         player.teamId = team.id;
         team.addPlayer(player);
-        this.emit('player:membershipChanged', player, new Date());
-        this.sendChat(
-            [
-                {
-                    contents: player.nickname,
-                    color: team.color,
-                },
-                ` joined ${team.getDisplayName()}`,
-            ],
-            new Date(),
-        );
+        this.markActive();
+        const nextTeam = team.toSnapshot();
+        this.emit('player:teamChanged', {
+            player: player.toSnapshot(),
+            newTeam: nextTeam,
+            oldTeam: previousTeam,
+        });
         player.syncBoard();
         return {
             action: 'joinedTeam',
@@ -882,30 +848,20 @@ export default class Room extends EventEmitter {
             return false;
         }
         const hasLeft = !player.hasConnections();
-        const timestamp = new Date();
         if (hasLeft) {
-            this.handleDisconnectedPlayer(player, timestamp);
+            this.handleDisconnectedPlayer(player);
         }
         invalidateToken(token);
         return true;
     }
 
-    private handleDisconnectedPlayer(player: Player, timestamp: Date) {
-        const playerTeam = player.teamId
-            ? this.teams.get(player.teamId)
-            : undefined;
-        if (playerTeam) {
-            this.sendChat(
-                [
-                    { contents: player.nickname, color: playerTeam.color },
-                    ' has left.',
-                ],
-                timestamp,
-            );
-        } else {
-            this.sendChat(`${player.nickname} has left.`, timestamp);
-        }
-        this.emit('players:leave', player, timestamp);
+    private handleDisconnectedPlayer(player: Player) {
+        this.markActive();
+        const playerTeam = this.getTeamForPlayer(player.id);
+        this.emit('players:leave', {
+            player: player.toSnapshot(),
+            team: playerTeam?.toSnapshot() ?? null,
+        });
         const anyoneConnected =
             this.teams.values().some((team) => team.showInRoom()) ||
             this.spectators
@@ -926,9 +882,11 @@ export default class Room extends EventEmitter {
         }
         const { message: chatMessage } = action.payload;
         if (!chatMessage) return;
-        const timestamp = new Date();
-        this.sendChat(`${player.nickname}: ${chatMessage}`, timestamp);
-        this.emit('player:chat', player, chatMessage, timestamp);
+        if (this.chatEnabled) this.markActive();
+        this.emit('chat:playerMessage', {
+            player: player.toSnapshot(),
+            message: chatMessage,
+        });
     }
 
     handleMark(
@@ -952,26 +910,17 @@ export default class Room extends EventEmitter {
         this.board[row][col].completedTeams.push(team.id);
         this.board[row][col].completedTeams.sort((a, b) => a.localeCompare(b));
         team.mark(row, col);
-        const timestamp = new Date();
-        this.emit(
-            'board:goalMarked',
-            this.board[row][col],
+        const cell = this.board[row][col];
+        this.emit('board:goalMarked', {
+            cell,
             row,
             col,
-            player,
-            timestamp,
-        );
-        this.sendChat(
-            [
-                {
-                    contents: player.getDisplayName(),
-                    color: team.color,
-                },
-                ` marked ${this.board[row][col].goal.goal} (${row},${col})`,
-            ],
-            timestamp,
-        );
-        this.checkWinConditions();
+            player: player.toSnapshot(),
+            team: team.toSnapshot(),
+            goalId: cell.goal.id,
+            goalText: cell.goal.goal,
+        });
+        this.markActive();
     }
 
     handleUnmark(
@@ -983,33 +932,24 @@ export default class Room extends EventEmitter {
         if (!team || !player) {
             return { action: 'unauthorized' };
         }
-        const { row: unRow, col: unCol } = action.payload;
-        if (unRow === undefined || unCol === undefined) return;
-        if (!team.hasMarked(unRow, unCol)) return;
-        this.board[unRow][unCol].completedTeams = this.board[unRow][
-            unCol
+        const { row, col } = action.payload;
+        if (row === undefined || col === undefined) return;
+        if (!team.hasMarked(row, col)) return;
+        this.board[row][col].completedTeams = this.board[row][
+            col
         ].completedTeams.filter((teamId) => teamId !== team.id);
-        team.unmark(unRow, unCol);
-        const timestamp = new Date();
-        this.emit(
-            'board:goalUnmarked',
-            this.board[unRow][unCol],
-            unRow,
-            unCol,
-            player,
-            timestamp,
-        );
-        this.sendChat(
-            [
-                {
-                    contents: player.getDisplayName(),
-                    color: team.color,
-                },
-                ` unmarked ${this.board[unRow][unCol].goal.goal} (${unRow},${unCol})`,
-            ],
-            timestamp,
-        );
-        this.checkWinConditions();
+        team.unmark(row, col);
+        const cell = this.board[row][col];
+        this.emit('board:goalUnmarked', {
+            cell,
+            row,
+            col,
+            player: player.toSnapshot(),
+            team: team.toSnapshot(),
+            goalId: cell.goal.id,
+            goalText: cell.goal.goal,
+        });
+        this.markActive();
     }
 
     handleChangeColor(
@@ -1028,21 +968,15 @@ export default class Room extends EventEmitter {
         if (!team) {
             return { action: 'unauthorized' };
         }
-        const timestamp = new Date();
         const oldColor = team.color;
         team.color = color;
-        this.emit('player:colorChanged', player, color, oldColor, timestamp);
-        this.sendChat(
-            [
-                {
-                    contents: player.getDisplayName(),
-                    color: team.color,
-                },
-                ' has changed their color to ',
-                { contents: color, color },
-            ],
-            timestamp,
-        );
+        this.emit('team:colorChanged', {
+            team: team.toSnapshot(),
+            player: player.toSnapshot(),
+            newColor: team.color,
+            oldColor,
+        });
+        this.markActive();
     }
 
     handleNewCard(action: NewCardAction) {
@@ -1051,17 +985,16 @@ export default class Room extends EventEmitter {
             if (!options.mode) {
                 options.mode = this.lastGenerationMode.mode;
             }
-            this.generateBoard(options as BoardGenerationOptions);
+            return this.generateBoard(options as BoardGenerationOptions);
         } else {
             // TODO: we should probably generate a new seed before generating
             // the board from the previous settings
-            this.generateBoard(this.lastGenerationMode);
+            return this.generateBoard(this.lastGenerationMode);
         }
     }
 
     handleStartTimer() {
-        this.raceHandler?.startTimer();
-        this.sendRoomData();
+        this.raceHandler.startTimer();
     }
 
     handleChangeRaceHandler(action: ChangeRaceHandlerAction) {
@@ -1077,15 +1010,14 @@ export default class Room extends EventEmitter {
                 break;
         }
         this.sendRoomData();
-        this.emit('race:handlerChanged', this.raceHandler.key());
+        this.emit('race:handlerChanged', { handler: this.raceHandler.key() });
     }
 
     handleResetTimer() {
-        this.raceHandler?.resetTimer();
-        this.sendRoomData();
+        this.raceHandler.resetTimer();
     }
 
-    handleSocketClose(ws: PlayBingoSocketLike) {
+    handleSocketClose(ws: Connection) {
         // handleSocketClose reports whether it owned the socket, so find stops
         // as soon as the owning player has cleaned it up
         const player = this.getAllPlayers().find((p) =>
@@ -1095,34 +1027,20 @@ export default class Room extends EventEmitter {
             return false;
         }
         if (!player.hasConnections()) {
-            this.handleDisconnectedPlayer(player, new Date());
+            this.handleDisconnectedPlayer(player);
         }
         return true;
     }
 
     handleRacetimeRoomCreated(url: string) {
-        this.emit('racetime:created', url);
-        this.sendServerMessage({
-            action: 'updateRoomData',
-            roomData: {
-                ...this.getRoomData(),
-                racetimeConnection: { url },
-            },
-        });
-        this.sendChat(`Racetime.gg room created ${url}`, new Date());
-        this.raceHandler.connect(url);
-        (this.raceHandler as RacetimeHandler).connectWebsocket();
+        const handler = this.raceHandler as RacetimeHandler;
+        handler.connect(url);
+        handler.connectWebsocket();
+        this.emit('racetime:connected', { url });
     }
 
     handleRacetimeRoomDisconnected() {
         this.raceHandler.disconnect();
-        this.sendServerMessage({
-            action: 'updateRoomData',
-            roomData: {
-                ...this.getRoomData(),
-                racetimeConnection: { url: undefined },
-            },
-        });
     }
 
     handleRevealCard(payload: RoomTokenPayload) {
@@ -1140,77 +1058,17 @@ export default class Room extends EventEmitter {
 
     handleSetTeamsEnabled(action: SetTeamsEnabledAction) {
         this.teamsEnabled = action.payload.enabled;
-        this.emit('room:teamsEnabledChanged', this.teamsEnabled);
+        this.emit('room:teamsEnabledChanged', {
+            enabled: this.teamsEnabled,
+        });
         this.sendRoomData();
     }
     //#endregion
 
-    private getTimestamp(timestamp: Date) {
-        if (this.raceHandler) {
-            const startTime = this.raceHandler.getStartTime();
-            if (startTime) {
-                const start = DateTime.fromISO(startTime);
-                const now = DateTime.fromJSDate(timestamp);
-                const dur = now.diff(start);
-                if (dur.toMillis() < 0) {
-                    return '0:00:00';
-                }
-                return dur.shiftToAll().toFormat('h:mm:ss');
-            }
-            return '0:00:00';
-        }
-        return '';
-    }
-
     //#region Send Messages
-    sendChat(message: string, timestamp: Date): void;
-    sendChat(message: ChatMessage, timestamp: Date): void;
-
-    sendChat(message: string | ChatMessage, eventTimestamp: Date) {
-        if (!this.chatEnabled) {
-            return;
-        }
-        this.markActive();
-        if (typeof message === 'string') {
-            const timestamp = this.getTimestamp(eventTimestamp);
-            if (timestamp) {
-                this.chatHistory.push([
-                    `[${this.getTimestamp(eventTimestamp)}] ${message}`,
-                ]);
-            } else {
-                this.chatHistory.push([message]);
-            }
-            this.emit('chatSent', [message], eventTimestamp);
-        } else {
-            const timestamp = this.getTimestamp(eventTimestamp);
-            if (timestamp) {
-                message.unshift(`[${this.getTimestamp(eventTimestamp)}] `);
-            }
-            this.chatHistory.push(message);
-            this.emit('chatSent', message, eventTimestamp);
-        }
-    }
-
-    sendSystemMessage(message: string) {
-        const eventTimestamp = new Date();
-        const timestamp = this.getTimestamp(eventTimestamp);
-        if (timestamp) {
-            this.chatHistory.push([`[${timestamp}] ${message}`]);
-        } else {
-            this.chatHistory.push([message]);
-        }
-        this.emit('system:message', [message], eventTimestamp);
-    }
-
     sendCellUpdate(row: number, col: number) {
         this.markActive();
-        this.emit(
-            'board:cellUpdate',
-            this.board[row][col],
-            row,
-            col,
-            new Date(),
-        );
+        this.emit('board:cellUpdate', { cell: this.board[row][col], row, col });
     }
 
     sendSyncBoard() {
@@ -1244,7 +1102,7 @@ export default class Room extends EventEmitter {
     sendRoomData() {
         this.sendServerMessage({
             action: 'updateRoomData',
-            roomData: this.getRoomData(),
+            roomData: this.roomData,
         });
     }
 
@@ -1262,20 +1120,6 @@ export default class Room extends EventEmitter {
         this.closeTimeout = undefined;
     }
 
-    /** Sends a chat message attributed to a team */
-    private sendTeamChat(team: Team, message: string, timestamp: Date) {
-        this.sendChat(
-            [
-                {
-                    contents: team.getDisplayName(),
-                    color: team.color,
-                },
-                message,
-            ],
-            timestamp,
-        );
-    }
-
     /** Marks a team, and every player on it, as finished or unfinished */
     private setTeamComplete(team: Team, complete: boolean) {
         team.goalComplete = complete;
@@ -1289,27 +1133,18 @@ export default class Room extends EventEmitter {
     }
 
     private checkWinConditions() {
-        const timestamp = new Date();
         this.teams.forEach((team) => {
             if (this.bingoMode === BingoMode.LOCKOUT) {
                 const goalsNeeded = Math.ceil(
                     (this.boardHeight * this.boardWidth) / 2,
                 );
                 if (!team.goalComplete && team.goalCount >= goalsNeeded) {
-                    this.sendTeamChat(
-                        team,
-                        ' has achieved lockout!',
-                        timestamp,
-                    );
                     this.setTeamComplete(team, true);
+                    this.emit('team:finished', { team: team.toSnapshot() });
                 }
                 if (team.goalComplete && team.goalCount < goalsNeeded) {
-                    this.sendTeamChat(
-                        team,
-                        ' no longer has lockout.',
-                        timestamp,
-                    );
                     this.setTeamComplete(team, false);
+                    this.emit('team:unfinished', { team: team.toSnapshot() });
                 }
             } else {
                 if (this.bingoMode === BingoMode.LINES) {
@@ -1319,29 +1154,23 @@ export default class Room extends EventEmitter {
                         0,
                     );
                     if (linesComplete > team.linesComplete) {
-                        this.sendTeamChat(
-                            team,
-                            ' has completed a line!',
-                            timestamp,
-                        );
+                        this.emit('team:goalProgressChanged', {
+                            team: team.toSnapshot(),
+                            oldProgress: team.linesComplete,
+                            newProgress: linesComplete,
+                        });
                     }
                     if (linesComplete >= this.lineCount && !team.goalComplete) {
                         this.setTeamComplete(team, true);
-                        this.sendTeamChat(
-                            team,
-                            ' has completed the goal!',
-                            timestamp,
-                        );
+                        this.emit('team:finished', { team: team.toSnapshot() });
                     } else if (
                         linesComplete < this.lineCount &&
                         team.goalComplete
                     ) {
                         this.setTeamComplete(team, false);
-                        this.sendTeamChat(
-                            team,
-                            ' has no longer completed the goal.',
-                            timestamp,
-                        );
+                        this.emit('team:unfinished', {
+                            team: team.toSnapshot(),
+                        });
                     }
                     team.linesComplete = linesComplete;
                 } else {
@@ -1350,37 +1179,25 @@ export default class Room extends EventEmitter {
                     );
                     if (complete && !team.goalComplete) {
                         this.setTeamComplete(team, true);
-                        this.sendTeamChat(
-                            team,
-                            ' has achieved blackout!',
-                            timestamp,
-                        );
+                        this.emit('team:finished', { team: team.toSnapshot() });
                     } else if (!complete && team.goalComplete) {
                         this.setTeamComplete(team, false);
-                        this.sendTeamChat(
-                            team,
-                            ' no longer has blackout.',
-                            timestamp,
-                        );
+                        this.emit('team:unfinished', {
+                            team: team.toSnapshot(),
+                        });
                     }
                 }
             }
         });
-        let allComplete = true;
-        this.teams.forEach((team) => {
-            if (!team.goalComplete) {
-                allComplete = false;
-            }
-        });
-        this.completed = allComplete;
-        if (this.completed) {
-            this.raceHandler?.allPlayersFinished();
+        this.completed =
+            this.teams.size > 0 &&
+            this.teams.values().every((team) => team.goalComplete);
+        const previousEnd = this.raceHandler.getEndTime();
+        if (this.completed && !previousEnd) {
+            this.raceHandler.allPlayersFinished();
+        } else if (!this.completed && previousEnd) {
+            this.raceHandler.allPlayersNotFinished();
             this.sendRoomData();
-        } else {
-            if (this.raceHandler?.getEndTime()) {
-                this.raceHandler?.allPlayersNotFinished();
-                this.sendRoomData();
-            }
         }
     }
 
@@ -1507,9 +1324,7 @@ export default class Room extends EventEmitter {
     //#region Utilities
     warnClose() {
         this.logInfo('Sending inactivity warning.');
-        this.sendSystemMessage(
-            'This room close in 5 minutes if no activity is detected.',
-        );
+        this.emit('room:inactivityWarning');
         this.closeTimeout = setTimeout(this.close.bind(this), 5 * 60 * 1000);
     }
 
@@ -1528,9 +1343,13 @@ export default class Room extends EventEmitter {
     /**
      * Runs room level cleanup tasks and closes all open connections to the room
      */
+    private closing = false;
+
     close() {
+        if (this.closing) return;
+        this.closing = true;
         this.logInfo('Closing room.');
-        this.sendSystemMessage('This room has been closed due to inactivity.');
+        this.emit('room:closing');
         this.getAllPlayers().forEach((player) => {
             player.connections.forEach((connection) => {
                 this.handleSocketClose(connection);
@@ -1542,24 +1361,9 @@ export default class Room extends EventEmitter {
     }
 
     revealCardForPlayer(player: Player) {
-        const team = player.teamId ? this.teams.get(player.teamId) : undefined;
-        const timestamp = new Date();
-        if (team) {
-            this.sendChat(
-                [
-                    { contents: player.nickname, color: team.color },
-                    ' has revealed the card.',
-                ],
-                timestamp,
-            );
-        } else {
-            this.sendChat(
-                `${player.nickname} has revealed the card.`,
-                timestamp,
-            );
-        }
+        this.markActive();
         player.boardHidden = false;
-        this.emit('board:revealed', player, timestamp);
+        this.emit('board:revealed', { player: player.toSnapshot() });
     }
 
     revealCardForAllPlayers() {

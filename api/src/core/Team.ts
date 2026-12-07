@@ -3,6 +3,12 @@ import Player from './Player';
 import { HiddenCell, RevealedCell, Team as TeamData } from '@playbingo/types';
 import { computeRevealedMask, rowColToMask } from '../util/RoomUtils';
 
+export type TeamSnapshot = {
+    readonly id: string;
+    readonly name: string;
+    readonly color: string;
+};
+
 export default class Team {
     room: Room;
     /**
@@ -62,6 +68,12 @@ export default class Team {
             return this.name;
         }
         return this.players.values().next().value?.nickname ?? this.name;
+    }
+
+    /** Capture the team's current name and color. */
+    toSnapshot(): TeamSnapshot {
+        const { id, name, color } = this;
+        return { id, name, color };
     }
 
     /** Clears all board derived state, for use when a new card is generated */

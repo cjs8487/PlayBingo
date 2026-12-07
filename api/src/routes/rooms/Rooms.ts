@@ -1,18 +1,28 @@
+import { DateTime, Duration } from 'luxon';
 import { GeneratorSettings, makeGeneratorSchema } from '@playbingo/shared';
-import { RoomData } from '@playbingo/types';
-import { DifficultyVariant, RaceHandler, Variant } from '@prisma/client';
+import { ChatMessage, RoomData } from '@playbingo/types';
+import {
+    DifficultyVariant,
+    RaceHandler,
+    RoomEvent,
+    Variant,
+} from '@prisma/client';
 import { randomInt } from 'crypto';
 import { Router } from 'express';
 import { logError, logInfo, logWarn } from '../../Logger';
 import { createRoomToken, verifyRoomToken } from '../../auth/RoomAuth';
-import { subscribe, unsubscribe } from '../../core/DatabaseEventListeners';
-import Player from '../../core/Player';
+import {
+    subscribe,
+    unsubscribe,
+    waitForRoomWrites,
+} from '../../core/DatabaseEventListeners';
+import Player, { type PlayerSnapshot } from '../../core/Player';
 import Room, {
     BoardGenerationMode,
     BoardGenerationOptions,
 } from '../../core/Room';
 import { allRooms } from '../../core/RoomServer';
-import Team from '../../core/Team';
+import Team, { type TeamSnapshot } from '../../core/Team';
 import { isBoardSize } from '../../core/generation/BoardSizes';
 import { GenerationFailedError } from '../../core/generation/GenerationFailedError';
 import LocalTimer from '../../core/integration/races/LocalTimer';
@@ -32,6 +42,7 @@ import { getGoalList, goalsForGameFull } from '../../database/games/Goals';
 import { getVariant } from '../../database/games/Variants';
 import { chunk } from '../../util/Array';
 import { roomBoardSizes } from '../../util/RoomBoardSizes';
+import { normalizeBoardSeed } from '../../util/RoomUtils';
 import { randomWord, slugAdjectives, slugNouns } from '../../util/Words';
 import { handleAction } from './actions/Actions';
 
@@ -91,7 +102,7 @@ rooms.post('/', async (req, res) => {
         res.status(400).send('Board size must be an integer from 2 to 15.');
         return;
     }
-    const seed = req.body.seed ?? Math.ceil(999999 * Math.random());
+    const seed = normalizeBoardSeed(req.body.seed ?? undefined);
 
     if (!name || !game || !nickname /*|| !variant || !mode*/) {
         res.status(400).send('Missing required element(s).');
@@ -311,6 +322,10 @@ async function getOrLoadRoom(slug: string): Promise<Room | null> {
     const room = allRooms.get(slug);
     if (room) return room;
 
+    await waitForRoomWrites(slug);
+    const loaded = allRooms.get(slug);
+    if (loaded) return loaded;
+
     const dbRoom = await getRoomFromSlug(slug);
     if (!dbRoom) return null;
 
@@ -382,7 +397,6 @@ async function getOrLoadRoom(slug: string): Promise<Room | null> {
     );
     dbRoom.teams.forEach((dbTeam) => {
         if (!occupiedTeams.has(dbTeam.id)) return;
-
         const team = new Team(newRoom, dbTeam.id, dbTeam.name, dbTeam.color);
         newRoom.teams.set(team.id, team);
     });
@@ -422,107 +436,15 @@ async function getOrLoadRoom(slug: string): Promise<Room | null> {
             }
             break;
         case RaceHandler.LOCAL:
-            const handler = new LocalTimer(newRoom);
-            handler.startedAt = dbRoom.startedAt?.toISOString();
-            handler.finishedAt = dbRoom.finishedAt?.toISOString();
-            newRoom.raceHandler = handler;
+            newRoom.raceHandler = new LocalTimer(newRoom);
             break;
     }
+    if (newRoom.raceHandler instanceof LocalTimer) {
+        newRoom.raceHandler.startedAt = dbRoom.startedAt?.toISOString();
+        newRoom.raceHandler.finishedAt = dbRoom.finishedAt?.toISOString();
+    }
 
-    dbRoom.history.forEach((action) => {
-        const {
-            nickname,
-            newColor,
-            oldColor,
-            row,
-            col,
-            message,
-            player: playerId,
-        } = action.payload as any;
-        const { timestamp } = action;
-
-        const player = playerId ? newRoom.getPlayerById(playerId) : undefined;
-        const team = player?.teamId
-            ? newRoom.teams.get(player.teamId)
-            : undefined;
-        const actor = player ? player.getDisplayName() : nickname;
-
-        switch (action.action) {
-            case 'JOIN':
-                newRoom.sendChat(
-                    [
-                        { contents: nickname, color: team?.color ?? 'white' },
-                        ' has joined.',
-                    ],
-                    timestamp,
-                );
-                break;
-            case 'LEAVE':
-                newRoom.sendChat(
-                    [
-                        { contents: nickname, color: team?.color ?? 'white' },
-                        ' has left.',
-                    ],
-                    timestamp,
-                );
-                break;
-            case 'MARK':
-                if (!team) {
-                    break;
-                }
-                if (!team.hasMarked(row, col)) {
-                    newRoom.board[row][col].completedTeams.push(team.id);
-                    newRoom.board[row][col].completedTeams.sort((a, b) =>
-                        a.localeCompare(b),
-                    );
-                    team.mark(row, col);
-                    newRoom.sendCellUpdate(row, col);
-                    newRoom.sendChat(
-                        [
-                            { contents: actor, color: team.color },
-                            ` marked ${newRoom.board[row][col].goal.goal} (${row},${col})`,
-                        ],
-                        timestamp,
-                    );
-                }
-                break;
-            case 'UNMARK':
-                if (!team) {
-                    break;
-                }
-                if (team.hasMarked(row, col)) {
-                    newRoom.board[row][col].completedTeams = newRoom.board[row][
-                        col
-                    ].completedTeams.filter((teamId) => teamId !== team.id);
-                    team.unmark(row, col);
-                    newRoom.sendCellUpdate(row, col);
-                    newRoom.sendChat(
-                        [
-                            { contents: actor, color: team.color },
-                            ` unmarked ${newRoom.board[row][col].goal.goal} (${row},${col})`,
-                        ],
-                        timestamp,
-                    );
-                }
-                break;
-            case 'CHAT':
-                newRoom.sendChat(`${nickname}: ${message}`, timestamp);
-                break;
-            case 'CHANGECOLOR':
-                if (team) {
-                    team.color = newColor;
-                }
-                newRoom.sendChat(
-                    [
-                        { contents: actor, color: oldColor },
-                        ' has changed their color to ',
-                        { contents: newColor, color: newColor },
-                    ],
-                    timestamp,
-                );
-                break;
-        }
-    });
+    restoreRoomHistory(newRoom, dbRoom.history);
 
     allRooms.set(slug, newRoom);
 
@@ -535,6 +457,141 @@ async function getOrLoadRoom(slug: string): Promise<Room | null> {
     return newRoom;
 }
 
+type LegacyRoomEventPayload = {
+    nickname?: string;
+    newColor?: string;
+    oldColor?: string;
+    row?: number;
+    col?: number;
+    message?: string;
+    player?: string | Pick<PlayerSnapshot, 'id' | 'nickname' | 'displayName'>;
+    team?: string | Pick<TeamSnapshot, 'id' | 'color'> | null;
+};
+
+export function restoreRoomHistory(
+    room: Room,
+    history: Pick<RoomEvent, 'event' | 'payload' | 'timestamp'>[],
+) {
+    const activeBoardStart = history.findLastIndex(
+        ({ event }) => event === 'board:regenerated',
+    );
+    history.forEach(({ event, payload, timestamp }, index) => {
+        const sendAnnouncement = (segments: ChatMessage) => {
+            const startedAt = room.raceHandler.getStartTime();
+            const elapsed = startedAt
+                ? DateTime.fromJSDate(timestamp)
+                      .diff(DateTime.fromISO(startedAt))
+                      .toMillis()
+                : 0;
+            const prefix = Duration.fromMillis(Math.max(0, elapsed)).toFormat(
+                'h:mm:ss',
+            );
+            room.chatHistory.push([`[${prefix}] `, ...segments]);
+        };
+
+        const data = payload as LegacyRoomEventPayload & {
+            playerId?: string;
+            displayName?: string;
+            goalId?: string;
+            goalText?: string;
+            teamId?: string;
+            oldValue?: string;
+            newValue?: string;
+        };
+        const recordedTeam = data.team;
+        const recordedPlayer =
+            typeof data.player === 'object' ? data.player : undefined;
+        const playerId =
+            data.playerId ??
+            recordedPlayer?.id ??
+            (typeof data.player === 'string' ? data.player : undefined);
+        const player = playerId ? room.getPlayerById(playerId) : undefined;
+        const nickname = recordedPlayer?.nickname ?? data.nickname;
+        const recordedTeamId =
+            typeof recordedTeam === 'object' ? recordedTeam?.id : recordedTeam;
+        const teamId =
+            data.teamId ??
+            (recordedTeam === undefined ? player?.teamId : recordedTeamId);
+        const team = teamId ? room.getTeam(teamId) : undefined;
+        const color =
+            typeof recordedTeam === 'object' && recordedTeam
+                ? recordedTeam.color
+                : team?.color;
+        const actor =
+            recordedPlayer?.displayName ??
+            data.displayName ??
+            player?.getDisplayName() ??
+            nickname ??
+            '';
+
+        switch (event) {
+            case 'players:join':
+            case 'players:leave':
+                sendAnnouncement([
+                    {
+                        contents: nickname ?? actor,
+                        color: color ?? 'white',
+                    },
+                    event === 'players:join' ? ' has joined.' : ' has left.',
+                ]);
+                break;
+            case 'board:goalMarked':
+            case 'board:goalUnmarked': {
+                if (index < activeBoardStart) break;
+                const { row, col } = data;
+                if (row === undefined || col === undefined) break;
+                const cell = room.board[row]?.[col];
+                const marked = event === 'board:goalMarked';
+                const matchingCell =
+                    cell &&
+                    (data.goalId === undefined || data.goalId === cell.goal.id);
+                if (
+                    matchingCell &&
+                    team &&
+                    marked !== team.hasMarked(row, col)
+                ) {
+                    if (marked) {
+                        cell.completedTeams.push(team.id);
+                        cell.completedTeams.sort((a, b) => a.localeCompare(b));
+                        team.mark(row, col);
+                    } else {
+                        cell.completedTeams = cell.completedTeams.filter(
+                            (completedTeamId) => completedTeamId !== team.id,
+                        );
+                        team.unmark(row, col);
+                    }
+                } else if (data.goalText === undefined) {
+                    // Legacy marks have no description independent of the active board and team.
+                    break;
+                }
+                const goalText = data.goalText ?? cell?.goal.goal;
+                if (goalText !== undefined) {
+                    sendAnnouncement([
+                        { contents: actor, color: color ?? 'white' },
+                        ` ${marked ? 'marked' : 'unmarked'} ${goalText} (${row},${col})`,
+                    ]);
+                }
+                break;
+            }
+            case 'chat:playerMessage':
+                sendAnnouncement([`${nickname ?? actor}: ${data.message}`]);
+                break;
+            case 'team:colorChanged': {
+                const newColor = data.newValue ?? data.newColor;
+                const oldColor = data.oldValue ?? data.oldColor;
+                if (newColor === undefined || oldColor === undefined) break;
+                if (team) team.color = newColor;
+                sendAnnouncement([
+                    { contents: actor, color: oldColor },
+                    ' has changed their color to ',
+                    { contents: newColor, color: newColor },
+                ]);
+                break;
+            }
+        }
+    });
+}
+
 rooms.get('/:slug', async (req, res) => {
     const { slug } = req.params;
     const room = await getOrLoadRoom(slug);
@@ -544,7 +601,7 @@ rooms.get('/:slug', async (req, res) => {
         return;
     }
 
-    const roomData: RoomData = room.getRoomData();
+    const roomData: RoomData = room.roomData;
 
     const userKey = req.session.user ?? req.session.id;
     const perms = await room.canAutoAuthenticate(userKey, !req.session.user);

@@ -67,6 +67,7 @@ interface RoomContext {
     colorMap: { [k: string]: string };
     showImages: boolean;
     notificationSoundEnabled: boolean;
+    history: ServerMessage[];
     connect: (
         nickname: string,
         password: string,
@@ -113,6 +114,7 @@ export const RoomContext = createContext<RoomContext>({
     colorMap: {},
     showImages: true,
     notificationSoundEnabled: true,
+    history: [],
     async connect() {
         return { success: false };
     },
@@ -217,6 +219,8 @@ export function RoomContextProvider({
     const toggleNotificationSound = useCallback(() => {
         setNotificationSoundEnabled((curr) => !curr);
     }, []);
+    const [history, { push: pushHistory, set: setHistory }] =
+        useList<ServerMessage>([]);
 
     // incoming messages
     const onChatMessage = useCallback((message: ChatMessage) => {
@@ -232,14 +236,22 @@ export function RoomContextProvider({
         emitBoardUpdate({ action: 'board', board });
     }, []);
     const onConnected = useCallback(
-        (board: Board, chatHistory: ChatMessage[], roomData: RoomData) => {
+        (board: Board, chatHistory: unknown, roomData: RoomData) => {
             emitBoardUpdate({ action: 'board', board });
-            setMessages(chatHistory);
+            const history = Array.isArray(chatHistory) ? chatHistory : [];
+            setMessages(history.filter(Array.isArray));
+            setHistory([
+                ...history.map<ServerMessage>((entry) =>
+                    Array.isArray(entry)
+                        ? { action: 'chatSent', message: entry }
+                        : entry,
+                ),
+            ]);
             setConnectionStatus(ConnectionStatus.CONNECTED);
             setRoomData(roomData);
             localStorage.removeItem(`authToken-${roomData.slug}`);
         },
-        [],
+        [setHistory],
     );
     const onUnauthorized = useCallback(() => {
         setAuthToken('');
@@ -270,6 +282,9 @@ export function RoomContextProvider({
                 if (!payload.action) {
                     return;
                 }
+                if (payload.action !== 'connected') {
+                    pushHistory(payload);
+                }
                 if (payload.players) {
                     setTeams(payload.players.teams);
                     setSpectators(payload.players.spectators);
@@ -278,11 +293,12 @@ export function RoomContextProvider({
                     setConnectedPlayer(payload.connectedPlayer);
                 }
                 switch (payload.action) {
-                    case 'chat':
+                    case 'chatSent':
+                    case 'system:message':
                         if (!payload.message) return;
                         onChatMessage(payload.message);
                         break;
-                    case 'cellUpdate':
+                    case 'board:cellUpdate':
                         if (
                             payload.row === undefined ||
                             payload.col === undefined ||
@@ -317,12 +333,7 @@ export function RoomContextProvider({
                         onSyncBoard(payload.board);
                         break;
                     case 'connected':
-                        if (
-                            !payload.board ||
-                            !payload.chatHistory ||
-                            !payload.roomData
-                        )
-                            return;
+                        if (!payload.board || !payload.roomData) return;
                         onConnected(
                             payload.board,
                             payload.chatHistory,
@@ -667,6 +678,7 @@ export function RoomContextProvider({
                 notificationSoundEnabled,
                 connectedPlayer,
                 colorMap,
+                history,
                 connect,
                 sendChatMessage,
                 markGoal,

@@ -194,6 +194,7 @@ export default class RacetimeHandler implements RaceHandler {
     }
 
     disconnect() {
+        const wasConnected = this.url !== undefined;
         this.connected = false;
         this.websocketConnected = false;
         this.url = undefined;
@@ -201,7 +202,7 @@ export default class RacetimeHandler implements RaceHandler {
             this.socket.close();
         }
         this.socket = undefined;
-        this.room.emit('racetime:disconnected');
+        if (wasConnected) this.room.emit('racetime:disconnected', undefined);
     }
 
     async connectWebsocket() {

@@ -100,7 +100,7 @@ export const deleteGame = (slug: string) => {
                 usersFavorited: { set: [] },
             },
         }),
-        prisma.roomAction.deleteMany({ where: { room: { game: { slug } } } }),
+        prisma.roomEvent.deleteMany({ where: { room: { game: { slug } } } }),
         prisma.game.delete({ where: { slug } }),
     ]);
 };
