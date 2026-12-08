@@ -1,4 +1,5 @@
 'use client';
+import { createRoom } from '@/lib/Rooms';
 import { alertError } from '@/lib/Utils';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import {
@@ -260,33 +261,23 @@ export default function RoomCreateForm({ game }: FormProps) {
                 explorationStartCount: '',
             }}
             validationSchema={roomValidationSchema}
-            onSubmit={async (values) => {
-                const res = await fetch('/api/rooms', {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                    },
-                    body: JSON.stringify({
+            onSubmit={async ({ boardSize, ...values }) => {
+                try {
+                    const options = {
                         ...values,
-                        boardSize:
-                            values.boardSize === 'custom'
-                                ? undefined
-                                : values.boardSize,
                         boardSizes: undefined,
-                    }),
-                });
-                if (!res.ok) {
-                    const error = await res.text();
-                    alertError(`Unable to create room - ${error}`);
-                    return;
+                        boardSize:
+                            typeof boardSize === 'number'
+                                ? boardSize
+                                : undefined,
+                    };
+                    const slug = await createRoom(options);
+                    router.push(`/rooms/${slug}`);
+                } catch (error) {
+                    alertError(
+                        `Unable to create room - ${error instanceof Error ? error.message : error}`,
+                    );
                 }
-                const { slug, authToken } = await res.json();
-                localStorage.setItem(
-                    'PlayBingo.temp.nickname',
-                    values.nickname,
-                );
-                localStorage.setItem(`authToken-${slug}`, authToken);
-                router.push(`/rooms/${slug}`);
             }}
         >
             {({

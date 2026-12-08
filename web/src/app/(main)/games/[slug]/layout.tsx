@@ -8,7 +8,8 @@ import { cache } from 'react';
 import { gameCoverUrl, getFullUrl, userAvatarUrl } from '../../../../lib/Utils';
 import GameTabs from './_components/GameTabs';
 import LinkList from './_components/LinkList';
-import SidebarButtons from './_components/SidebarButtons';
+import CreateRoomButton from './_components/CreateRoomButton';
+import SampleBoardButton from './_components/SampleBoardButton';
 
 const getGame = cache(async (slug: string): Promise<Game | undefined> => {
     const res = await fetch(getFullUrl(`/api/games/${slug}`));
@@ -226,7 +227,11 @@ export default async function GameLayout({
                         gap: 1,
                     }}
                 >
-                    <SidebarButtons game={game} variants={variants ?? []} />
+                    <CreateRoomButton
+                        slug={game.slug}
+                        variants={variants ?? []}
+                    />
+                    <SampleBoardButton game={game} variants={variants ?? []} />
                 </Box>
             </Box>
             <GameTabs gameData={game} />

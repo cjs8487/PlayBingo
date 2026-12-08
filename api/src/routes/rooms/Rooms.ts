@@ -544,6 +544,29 @@ rooms.get('/:slug', async (req, res) => {
     res.status(200).json(roomData);
 });
 
+rooms.get('/:slug/password', async (req, res) => {
+    const { slug } = req.params;
+    const room = await getOrLoadRoom(slug);
+    if (!room) {
+        res.sendStatus(404);
+        return;
+    }
+
+    const userKey = req.session.user ?? req.session.id;
+    const permissions = await room.canAutoAuthenticate(
+        userKey,
+        !req.session.user,
+    );
+    if (!permissions || !permissions.isMonitor) {
+        res.sendStatus(403);
+        return;
+    }
+
+    res.set('Cache-Control', 'no-store').json({
+        password: room.password ?? '',
+    });
+});
+
 rooms.post('/:slug/authorize', async (req, res) => {
     const { slug } = req.params;
     const { password, spectator } = req.body;
