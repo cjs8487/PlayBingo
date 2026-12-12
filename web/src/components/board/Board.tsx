@@ -9,9 +9,14 @@ export default function Board() {
 
     const theme = useTheme();
     const isXSmall = useMediaQuery(theme.breakpoints.only('xs'));
+    // the large padding only exists to make room for the hover zoom on cells,
+    // which touch screens don't get
+    const isTouch = useMediaQuery('(hover: none)');
 
     const rows = board.height;
     const cols = board.width;
+    // tighter spacing on phones, where every pixel goes to the cells
+    const gapPx = isXSmall ? 4 : 8;
 
     return (
         <Box
@@ -31,7 +36,7 @@ export default function Board() {
                     flex: '1 1 auto',
                     height: '100%',
                     textAlign: 'center',
-                    p: isXSmall ? 1 : 3,
+                    p: isXSmall || isTouch ? 0.5 : 3,
                 }}
             >
                 <AutoSizer
@@ -39,26 +44,22 @@ export default function Board() {
                         if (!width || !height) {
                             return null;
                         }
-                        // Maintain square cells by constraining board size
-                        const aspectRatio = cols / rows;
-                        let boardWidth = width;
-                        let boardHeight = width / aspectRatio;
+                        // Largest square cell size that lets the entire board
+                        // fit in both dimensions, accounting for the gaps
+                        // between cells. The whole board is always visible at
+                        // no zoom; users can pinch-zoom if cells are too small.
+                        const cellSize = Math.max(
+                            0,
+                            Math.min(
+                                (width - (cols - 1) * gapPx) / cols,
+                                (height - (rows - 1) * gapPx) / rows,
+                            ),
+                        );
+                        const boardWidth = cellSize * cols + (cols - 1) * gapPx;
+                        const boardHeight =
+                            cellSize * rows + (rows - 1) * gapPx;
                         let leftMargin = 0;
                         let topMargin = 0;
-
-                        // Only constrain by height if board would exceed available height
-                        // and we have enough width to maintain a reasonable board size
-                        if (boardHeight > height && width > 400) {
-                            boardHeight = height;
-                            boardWidth = height * aspectRatio;
-                        }
-
-                        // Ensure minimum board dimensions for usability
-                        const minBoardSize = Math.min(300, width);
-                        if (boardWidth < minBoardSize) {
-                            boardWidth = minBoardSize;
-                            boardHeight = minBoardSize / aspectRatio;
-                        }
 
                         if (boardWidth < width) {
                             leftMargin = (width - boardWidth) / 2;
@@ -107,7 +108,7 @@ export default function Board() {
                                     textAlign: 'center',
                                     ml: `${leftMargin}px`,
                                     mt: `${topMargin}px`,
-                                    gap: 1,
+                                    gap: `${gapPx}px`,
                                 }}
                             >
                                 {board.board.map((row, rowIndex) =>

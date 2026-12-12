@@ -117,6 +117,33 @@ export default function Room() {
     );
 }
 
+/**
+ * Board container for the stacked (xs/sm) layouts, where the rest of the room
+ * UI follows below the board. The container takes the board's own aspect ratio
+ * so no empty space is left around it, but never grows taller than the visible
+ * area below the header, so the entire board is always on screen without
+ * zooming. (`100%` can't be used here: the page's grid row grows with its
+ * content, so it is not bound to the viewport.)
+ */
+function StackedBoard() {
+    const { board } = useRoomContext();
+    return (
+        <Box
+            sx={{
+                position: 'relative',
+                width: '100%',
+                aspectRatio: `${board.width} / ${board.height}`,
+                // viewport minus header minus the surrounding page padding
+                maxHeight: 'calc(100dvh - var(--header-height, 64px) - 16px)',
+                mb: 1,
+            }}
+            className="board-wrapper"
+        >
+            <Board />
+        </Box>
+    );
+}
+
 function RoomXs() {
     return (
         <Box
@@ -126,12 +153,7 @@ function RoomXs() {
                 overflowY: 'auto',
             }}
         >
-            <Box
-                sx={{ position: 'relative', height: '100%' }}
-                className="board-wrapper"
-            >
-                <Board />
-            </Box>
+            <StackedBoard />
             <Paper sx={{ p: 1.5, mb: 1 }}>
                 <RoomInfo />
                 <Box sx={{ my: 2, border: 1, borderColor: 'divider' }} />
@@ -168,12 +190,7 @@ function RoomSm() {
                 overflowY: 'auto',
             }}
         >
-            <Box
-                sx={{ position: 'relative', height: '100%' }}
-                className="board-wrapper"
-            >
-                <Board />
-            </Box>
+            <StackedBoard />
             <Box sx={{ display: 'flex', height: '100%', gap: 1 }}>
                 <Paper sx={{ p: 1.5, width: '50%' }}>
                     <RoomInfo />

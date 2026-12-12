@@ -32,7 +32,7 @@ import { grey } from '@mui/material/colors';
 import { Goal } from '@playbingo/types';
 import { MouseLeftClickOutline, MouseRightClickOutline } from 'mdi-material-ui';
 import Image from 'next/image';
-import { MouseEvent, useCallback, useRef, useState } from 'react';
+import { MouseEvent, TouchEvent, useCallback, useRef, useState } from 'react';
 import { useRoomContext } from '../../context/RoomContext';
 import { getMediaForWorkflow } from '../../lib/Utils';
 import TextFit from '../TextFit';
@@ -91,6 +91,20 @@ export default function BoardCell({
     const [wasRevealed, setWasRevealed] = useState(false);
     const [animating, setAnimating] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
+    // whether the menu was opened by a long-press, in which case we show the
+    // goal details (touch has no hover tooltip) and hide mouse shortcut hints
+    const [menuViaTouch, setMenuViaTouch] = useState(false);
+
+    // long-press handling for touch devices
+    const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const longPressFired = useRef(false);
+    const touchStartPos = useRef<{ x: number; y: number } | null>(null);
+    const cancelLongPress = () => {
+        if (longPressTimer.current) {
+            clearTimeout(longPressTimer.current);
+            longPressTimer.current = null;
+        }
+    };
 
     const toggleSpace = useCallback(() => {
         if (!connectedPlayer) {
@@ -171,8 +185,45 @@ export default function BoardCell({
         }
     };
 
+    const handleTouchStart = (e: TouchEvent<HTMLDivElement>) => {
+        longPressFired.current = false;
+        const touch = e.touches[0];
+        touchStartPos.current = { x: touch.clientX, y: touch.clientY };
+        cancelLongPress();
+        longPressTimer.current = setTimeout(() => {
+            longPressTimer.current = null;
+            longPressFired.current = true;
+            setMenuViaTouch(true);
+            setMenuOpen(true);
+            navigator.vibrate?.(10);
+        }, 500);
+    };
+
+    const handleTouchMove = (e: TouchEvent<HTMLDivElement>) => {
+        const start = touchStartPos.current;
+        const touch = e.touches[0];
+        // a scroll or pinch is not a long-press
+        if (
+            !start ||
+            e.touches.length > 1 ||
+            Math.hypot(touch.clientX - start.x, touch.clientY - start.y) > 10
+        ) {
+            cancelLongPress();
+        }
+    };
+
+    const handleTouchEnd = (e: TouchEvent<HTMLDivElement>) => {
+        cancelLongPress();
+        if (longPressFired.current && e.cancelable) {
+            // suppress the emulated mouse events, so releasing a long-press
+            // does not also toggle the goal
+            e.preventDefault();
+        }
+    };
+
     const handleCellClick = (e: MouseEvent<HTMLDivElement>) => {
         setMenuOpen(false);
+        setMenuViaTouch(false);
 
         if (e.button === 0) {
             // left click
@@ -266,6 +317,8 @@ export default function BoardCell({
                     },
                 }}
                 enterDelay={1000}
+                // long-press opens the goal menu (with details) instead
+                disableTouchListener
             >
                 <Box
                     id={`cell-${row}-${col}`}
@@ -279,10 +332,18 @@ export default function BoardCell({
                         borderColor: 'divider',
                         transition: 'all 0.3s ease',
                         background: (theme) => theme.palette.background.default,
-                        ':hover': {
-                            zIndex: 100,
-                            scale: revealed ? '110%' : '100%',
+                        // only zoom on real hover; on touch screens :hover
+                        // sticks to the last tapped cell
+                        '@media (hover: hover)': {
+                            ':hover': {
+                                zIndex: 100,
+                                scale: revealed ? '110%' : '100%',
+                            },
                         },
+                        // keep long-press from selecting text or opening the
+                        // native callout instead of the goal menu
+                        WebkitTouchCallout: 'none',
+                        userSelect: 'none',
                         display: 'flex',
                         flexDirection: 'column',
                         width: '100%',
@@ -292,6 +353,10 @@ export default function BoardCell({
                     ref={refs.setReference}
                     {...getReferenceProps({
                         onMouseDown: handleCellClick,
+                        onTouchStart: handleTouchStart,
+                        onTouchMove: handleTouchMove,
+                        onTouchEnd: handleTouchEnd,
+                        onTouchCancel: cancelLongPress,
                         onContextMenu: (e) => {
                             e.preventDefault();
                         },
@@ -491,8 +556,41 @@ export default function BoardCell({
                         stroke={grey[700]}
                         strokeWidth={1}
                     />
-                    <Paper>
-                        <ClickAwayListener onClickAway={handleClose}>
+                    <Paper sx={{ maxWidth: 'min(320px, calc(100vw - 20px))' }}>
+                        {menuViaTouch && goal && (
+                            <Box
+                                sx={{
+                                    px: 2,
+                                    pt: 1.5,
+                                    pb: 1,
+                                    textAlign: 'left',
+                                    borderBottom: 1,
+                                    borderColor: 'divider',
+                                }}
+                            >
+                                <Typography
+                                    variant="subtitle2"
+                                    sx={{ fontWeight: 'bold' }}
+                                >
+                                    {goal.goal}
+                                </Typography>
+                                {goal.description && (
+                                    <Typography
+                                        variant="body2"
+                                        sx={{ color: 'text.secondary' }}
+                                    >
+                                        {goal.description}
+                                    </Typography>
+                                )}
+                            </Box>
+                        )}
+                        {/* touch dismissal is handled by useDismiss; listening
+                            for touchend here would close the menu as soon as
+                            the long-press is released */}
+                        <ClickAwayListener
+                            onClickAway={handleClose}
+                            touchEvent={false}
+                        >
                             <MenuList
                                 autoFocusItem={menuOpen}
                                 id="composition-menu"
@@ -517,7 +615,13 @@ export default function BoardCell({
                                     >
                                         Star
                                     </ListItemText>
-                                    <ListItemText>
+                                    <ListItemText
+                                        sx={{
+                                            display: menuViaTouch
+                                                ? 'none'
+                                                : undefined,
+                                        }}
+                                    >
                                         <Typography
                                             variant="body2"
                                             sx={{
@@ -548,7 +652,13 @@ export default function BoardCell({
                                     >
                                         Increment
                                     </ListItemText>
-                                    <ListItemText>
+                                    <ListItemText
+                                        sx={{
+                                            display: menuViaTouch
+                                                ? 'none'
+                                                : undefined,
+                                        }}
+                                    >
                                         <Typography
                                             variant="body2"
                                             sx={{
@@ -579,7 +689,13 @@ export default function BoardCell({
                                     >
                                         Decrement
                                     </ListItemText>
-                                    <ListItemText>
+                                    <ListItemText
+                                        sx={{
+                                            display: menuViaTouch
+                                                ? 'none'
+                                                : undefined,
+                                        }}
+                                    >
                                         <Typography
                                             variant="body2"
                                             sx={{

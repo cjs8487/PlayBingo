@@ -22,7 +22,7 @@ import {
 } from '@mui/material';
 import Image from 'next/image';
 import NextLink from 'next/link';
-import { useContext, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { UserContext } from '../../context/UserContext';
 import logo from '../../images/playbingologo.png';
 import { userAvatarUrl } from '../../lib/Utils';
@@ -43,6 +43,26 @@ export default function Header({ toggleNavDrawer }: Props) {
 
     const [anchorElUser, setAnchorElUser] = useState<null | HTMLElement>(null);
 
+    // Publish the header's rendered height as a CSS variable so layouts can
+    // size things to the visible area below it (e.g. the room board on phones)
+    const headerRef = useRef<HTMLElement>(null);
+    useEffect(() => {
+        const header = headerRef.current;
+        if (!header) return;
+        const root = document.documentElement;
+        const observer = new ResizeObserver(() => {
+            root.style.setProperty(
+                '--header-height',
+                `${header.getBoundingClientRect().height}px`,
+            );
+        });
+        observer.observe(header);
+        return () => {
+            observer.disconnect();
+            root.style.removeProperty('--header-height');
+        };
+    }, []);
+
     const handleOpenUserMenu = (event: React.MouseEvent<HTMLElement>) => {
         setAnchorElUser(event.currentTarget);
     };
@@ -58,18 +78,34 @@ export default function Header({ toggleNavDrawer }: Props) {
 
     return (
         <>
-            <AppBar position="sticky" id="global-header">
+            <AppBar position="sticky" id="global-header" ref={headerRef}>
                 <Toolbar>
                     <IconButton
                         color="inherit"
                         aria-label="open drawer"
                         onClick={toggleNavDrawer}
                         edge="start"
-                        sx={{ mr: 2 }}
+                        sx={{ mr: { xs: 0.5, sm: 2 } }}
                     >
                         <MenuIcon />
                     </IconButton>
-                    <LinkButton href="/">
+                    <LinkButton
+                        href="/"
+                        sx={{
+                            px: { xs: 0.5, sm: 1 },
+                            minWidth: 0,
+                            // smaller logo on phones so the header doesn't eat
+                            // into the board area
+                            '& img': {
+                                height: { xs: 36, sm: 52 },
+                                width: 'auto',
+                                // phones in landscape are wide but very short
+                                '@media (max-height: 500px)': {
+                                    height: 36,
+                                },
+                            },
+                        }}
+                    >
                         <Image src={logo} alt="PlayBingo logo" height={52} />
                     </LinkButton>
                     <Box sx={{ flexGrow: 1 }} id="collapsed-header-slot" />
@@ -84,7 +120,17 @@ export default function Header({ toggleNavDrawer }: Props) {
                                         columnGap: 1,
                                     }}
                                 >
-                                    {user.username}
+                                    <Box
+                                        component="span"
+                                        sx={{
+                                            display: {
+                                                xs: 'none',
+                                                sm: 'inline',
+                                            },
+                                        }}
+                                    >
+                                        {user.username}
+                                    </Box>
                                     <Avatar
                                         src={
                                             user.avatar
