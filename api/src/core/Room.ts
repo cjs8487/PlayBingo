@@ -159,7 +159,7 @@ export default class Room {
         racetimeEligible: boolean,
         variantName: string,
         seed: number,
-        explorationStart?: string,
+        private explorationStart?: string,
         racetimeUrl?: string,
         generatorSettings?: GeneratorSettings,
         public boardWidth: number = 5,
@@ -212,69 +212,80 @@ export default class Room {
         this.seed = seed;
         this.teamsEnabled = teamsEnabled;
 
-        if (explorationStart) {
+        this.handleExplorationStart();
+    }
+
+    handleExplorationStart() {
+        if (this.explorationStart) {
             this.exploration = true;
-            switch (explorationStart) {
+            this.alwaysRevealedMask = 0n;
+            switch (this.explorationStart) {
                 case 'TL':
-                    this.alwaysRevealedMask |= rowColToMask(0, 0, boardWidth);
+                    this.alwaysRevealedMask |= rowColToMask(
+                        0,
+                        0,
+                        this.boardWidth,
+                    );
                     break;
                 case 'TR':
                     this.alwaysRevealedMask |= rowColToMask(
                         0,
-                        boardWidth - 1,
-                        boardWidth,
+                        this.boardWidth - 1,
+                        this.boardWidth,
                     );
                     break;
                 case 'BL':
                     this.alwaysRevealedMask |= rowColToMask(
-                        boardHeight - 1,
+                        this.boardHeight - 1,
                         0,
-                        boardWidth,
+                        this.boardWidth,
                     );
                     break;
                 case 'BR':
                     this.alwaysRevealedMask |= rowColToMask(
-                        boardHeight - 1,
-                        boardWidth - 1,
-                        boardWidth,
+                        this.boardHeight - 1,
+                        this.boardWidth - 1,
+                        this.boardWidth,
                     );
                     break;
                 case 'CENTER':
                     for (const row of new Set([
-                        Math.floor((boardHeight - 1) / 2),
-                        Math.floor(boardHeight / 2),
+                        Math.floor((this.boardHeight - 1) / 2),
+                        Math.floor(this.boardHeight / 2),
                     ])) {
                         for (const col of new Set([
-                            Math.floor((boardWidth - 1) / 2),
-                            Math.floor(boardWidth / 2),
+                            Math.floor((this.boardWidth - 1) / 2),
+                            Math.floor(this.boardWidth / 2),
                         ])) {
                             this.alwaysRevealedMask |= rowColToMask(
                                 row,
                                 col,
-                                boardWidth,
+                                this.boardWidth,
                             );
                         }
                     }
                     break;
                 default:
-                    const startCount = Number(explorationStart);
+                    const startCount = Number(this.explorationStart);
                     if (isNaN(startCount)) {
                         this.logWarn(
                             'Unknown starting square for exploration. Exploration was not enabled for this room.',
                         );
                         this.exploration = false;
                     }
-                    const cells = [...Array(boardWidth * boardHeight).keys()];
-                    shuffle(cells);
+                    const cells = [
+                        ...Array(this.boardWidth * this.boardHeight).keys(),
+                    ];
+                    shuffle(cells, this.seed);
                     for (let i = 0; i < startCount; i++) {
                         const cell = cells.pop();
                         if (cell === undefined) {
                             return;
                         }
                         this.alwaysRevealedMask |= rowColToMask(
-                            Math.floor(cell / boardWidth),
-                            cell % boardWidth,
-                            boardWidth,
+                            Math.floor(cell / this.boardWidth),
+                            cell % this.boardWidth,
+                            this.boardWidth,
                         );
                     }
             }
@@ -601,6 +612,7 @@ export default class Room {
             this.boardWidth,
             this.boardHeight,
         );
+        this.handleExplorationStart();
     }
 
     getPlayerData(): { teams: TeamData[]; spectators: PlayerData[] } {
