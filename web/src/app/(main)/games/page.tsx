@@ -16,9 +16,11 @@ import { ExpandMore, Clear } from '@mui/icons-material';
 import { inputBaseClasses } from '@mui/material/InputBase';
 import Link from 'next/link';
 import React, { useContext, useState } from 'react';
-import { useLocalStorage } from 'react-use';
+import { useLatest, useLocalStorage } from 'react-use';
+import { mutate } from 'swr';
 import { UserContext } from '../../../context/UserContext';
 import { useApi } from '../../../lib/Hooks';
+import { alertError } from '../../../lib/Utils';
 import GameCard from '../rooms/GameCard';
 
 const modKey = 'Moderated Games';
@@ -39,6 +41,7 @@ export default function Games(): React.ReactNode {
         'playbingo-favorites',
         [],
     );
+    const latestFavorites = useLatest(localFavorites);
 
     const [collapsedSections, setCollapsedSections] = useLocalStorage<
         Record<GamesKeys, boolean>
@@ -79,12 +82,40 @@ export default function Games(): React.ReactNode {
                   : true,
           )
         : gameList;
+    const cachedFavorites = new Set(localFavorites);
+    const isFavorite = (game: Game) =>
+        game.favorited || cachedFavorites.has(game.slug);
+
+    const toggleFavorite = async ({ slug, favorited }: Game) => {
+        // A cached favorite may predate login. Removing it should not POST it.
+        const isCached = cachedFavorites.has(slug);
+        if (loggedIn && (favorited || !isCached)) {
+            const response = await fetch(`/api/games/${slug}/favorite`, {
+                method: favorited ? 'DELETE' : 'POST',
+            }).catch(() => undefined);
+            if (!response?.ok) {
+                alertError('Unable to update favorites.');
+                return;
+            }
+            mutate('/api/games');
+        }
+
+        if (isCached) {
+            // Another favorite may have changed while the request was pending.
+            setLocalFavorites(
+                latestFavorites.current?.filter((s) => s !== slug),
+            );
+        } else if (!loggedIn) {
+            setLocalFavorites([...(localFavorites ?? []), slug]);
+        }
+    };
+
     const games = filteredList.reduce<{ [k in GamesKeys]: Game[] }>(
         (curr: { [k in GamesKeys]: Game[] }, game) => {
             if (loggedIn && user && game.isMod) {
                 curr[modKey].push(game);
             }
-            if (game.favorited || localFavorites?.includes(game.slug)) {
+            if (isFavorite(game)) {
                 curr[favoritesKey].push(game);
             }
             curr[allKey].push(game);
@@ -95,15 +126,11 @@ export default function Games(): React.ReactNode {
     );
 
     Object.values(games).forEach((list: Game[]) =>
-        list.sort((a, b) => {
-            if (
-                (a.favorited || localFavorites?.includes(a.slug)) ===
-                (b.favorited || localFavorites?.includes(b.slug))
-            ) {
-                return a.name.localeCompare(b.name);
-            }
-            return a.favorited ? -1 : 1;
-        }),
+        list.sort(
+            (a, b) =>
+                Number(isFavorite(b)) - Number(isFavorite(a)) ||
+                a.name.localeCompare(b.name),
+        ),
     );
 
     return (
@@ -229,9 +256,9 @@ export default function Games(): React.ReactNode {
                                                 key={game.slug}
                                                 game={game}
                                                 index={index}
-                                                localFavorites={localFavorites}
-                                                setLocalFavorites={
-                                                    setLocalFavorites
+                                                isFavorite={isFavorite(game)}
+                                                onToggleFavorite={() =>
+                                                    toggleFavorite(game)
                                                 }
                                             />
                                         </Grid>

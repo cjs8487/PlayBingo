@@ -10,47 +10,25 @@ import {
     Typography,
 } from '@mui/material';
 import Link from 'next/link';
-import React, { Dispatch, SetStateAction, useCallback, useState } from 'react';
+import React, { useState } from 'react';
 import { useTimeoutFn } from 'react-use';
-import { mutate } from 'swr';
 import CardHiddenActions from '../../../components/CardHiddenActions';
 import { Game } from '@playbingo/types';
-import { useUserContext } from '../../../context/UserContext';
 import { gameCoverUrl } from '../../../lib/Utils';
 
 interface IGameCardProps {
     game: Game;
     index: number;
-    localFavorites?: string[];
-    setLocalFavorites: Dispatch<SetStateAction<string[] | undefined>>;
+    isFavorite: boolean;
+    onToggleFavorite: () => void;
 }
 export default function GameCard({
-    game: { slug, favorited, coverImage, name },
+    game: { slug, coverImage, name },
     index,
-    localFavorites,
-    setLocalFavorites,
+    isFavorite,
+    onToggleFavorite,
 }: IGameCardProps): React.ReactNode {
-    const { loggedIn } = useUserContext();
-
     const [hasRendered, setHasRendered] = useState(false);
-
-    const toggleFavorite = useCallback(async () => {
-        if (!loggedIn) {
-            if (localFavorites?.includes(slug)) {
-                const vals = localFavorites!.filter((s) => s !== slug);
-                setLocalFavorites(vals);
-            } else {
-                const vals = localFavorites?.slice();
-                vals?.push(slug);
-                setLocalFavorites(vals);
-            }
-        } else {
-            await fetch(`/api/games/${slug}/favorite`, {
-                method: favorited ? 'DELETE' : 'POST',
-            });
-            mutate('/api/games');
-        }
-    }, [slug, favorited, loggedIn, localFavorites, setLocalFavorites]);
 
     useTimeoutFn(
         () => {
@@ -75,8 +53,12 @@ export default function GameCard({
             }}
         >
             <CardHiddenActions align="right">
-                <IconButton onClick={toggleFavorite}>
-                    {favorited ? <Star /> : <StarBorder />}
+                <IconButton
+                    aria-label={`Favorite ${name}`}
+                    aria-pressed={isFavorite}
+                    onClick={onToggleFavorite}
+                >
+                    {isFavorite ? <Star /> : <StarBorder />}
                 </IconButton>
             </CardHiddenActions>
             <CardActionArea
