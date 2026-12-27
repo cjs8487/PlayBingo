@@ -7,11 +7,10 @@ import {
     Box,
     Typography,
     IconButton,
-    CircularProgress,
 } from '@mui/material';
 import FullscreenIcon from '@mui/icons-material/Fullscreen';
 import FullscreenExitIcon from '@mui/icons-material/FullscreenExit';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useGoalManagerContext } from '../../../../../../context/GoalManagerContext';
 import JsonEditor from '@/components/JsonEditor';
 import { useJsonEditor } from '@/hooks/useJsonEditor';
@@ -34,21 +33,11 @@ export default function GoalCodeDialog({
     const [isFullscreen, setIsFullscreen] = useState(false);
     const [showConfirmation, setShowConfirmation] = useState(false);
 
-    // Determine the order to use: match UI ordering when it represents the full list
-    const getExportOrder = useCallback(() => {
-        if (shownGoals && shownGoals.length === goals.length) {
-            return shownGoals;
-        }
-        return goals;
+    // Match UI ordering when it represents the full list.
+    const exportedGoals = useMemo(() => {
+        const ordered = shownGoals.length === goals.length ? shownGoals : goals;
+        return JSON.stringify(ordered.map(goalTransferData), null, 2);
     }, [goals, shownGoals]);
-
-    // Convert goals to JSON format (dynamically include all fields except excluded ones)
-    const exportGoalsToJson = useCallback(() => {
-        const ordered = getExportOrder();
-        const goalsForExport = ordered.map(goalTransferData);
-
-        return JSON.stringify(goalsForExport, null, 2);
-    }, [getExportOrder]);
 
     // Custom validation for goals
     const validateGoals = useCallback((parsedGoals: unknown) => {
@@ -98,18 +87,20 @@ export default function GoalCodeDialog({
         isLoading,
         handleChange: handleJsonChange,
         setValue: setJsonValue,
+        setError,
     } = useJsonEditor({
-        initialValue: exportGoalsToJson(),
+        initialValue: exportedGoals,
         onSave: handleSave,
         validate: validateGoals,
     });
 
     // Update JSON value when goals change or dialog opens
     useEffect(() => {
-        if (isOpen && goals && goals.length > 0) {
-            setJsonValue(exportGoalsToJson());
+        if (isOpen) {
+            setJsonValue(exportedGoals);
+            setError(null);
         }
-    }, [isOpen, goals, exportGoalsToJson, setJsonValue]);
+    }, [isOpen, exportedGoals, setJsonValue, setError]);
 
     const handleSaveClick = async () => {
         if (error) {
@@ -151,7 +142,7 @@ export default function GoalCodeDialog({
     };
 
     const handleCancel = () => {
-        setJsonValue(exportGoalsToJson());
+        setJsonValue(exportedGoals);
         setIsFullscreen(false);
         close();
     };
@@ -193,21 +184,13 @@ export default function GoalCodeDialog({
                     </Typography>
                 </Box>
 
-                {!goals || goals.length === 0 ? (
-                    <Box
-                        sx={{ display: 'flex', justifyContent: 'center', p: 4 }}
-                    >
-                        <CircularProgress />
-                    </Box>
-                ) : (
-                    <JsonEditor
-                        value={jsonValue}
-                        onChange={handleJsonChange}
-                        error={error}
-                        height={isFullscreen ? 'calc(100vh - 200px)' : 400}
-                        placeholder="Enter goals in JSON format..."
-                    />
-                )}
+                <JsonEditor
+                    value={jsonValue}
+                    onChange={handleJsonChange}
+                    error={error}
+                    height={isFullscreen ? 'calc(100vh - 200px)' : 400}
+                    placeholder="Enter goals in JSON format..."
+                />
 
                 <Box
                     sx={{
